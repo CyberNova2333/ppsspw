@@ -99,6 +99,8 @@ pnpm --dir wasm-page test && python3 -m unittest discover -s server/player-tests
 
 ## 许可与上游致谢
 
+**文档的独立授权：** 由 CyberNova 原创并享有相应许可权、纳入官方文档站的文档内容，在保留原有效许可的同时，另行依据 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 授权，计划通过 [统一文档站](https://docs.cbnv.me/ppsspw/) 集中发布。此项非排他性授权不扩展至软件代码、第三方材料或单独授权资产，不撤销或限制既有许可；授权范围与贡献要求见 [ASSETS_LICENSES.md](ASSETS_LICENSES.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 - 本项目组合程序依据 [GNU AGPLv3](LICENSE)（`AGPL-3.0-only`）条款发布，同时完整保留上游 `ppsspp-wasm` 核心、`ppsspp-web` 兼容层以及 [LICENSE.TXT](LICENSE.TXT) 中的原作者版权与 `GPL-2.0-or-later` 许可声明。
 - 第三方组件（FFmpeg、SDL、glslang、FreeType、zstd 等）各自沿用所在目录原有许可证与源码声明，详细锁定提交清单与合规边界见 [上游来源与第三方声明](UPSTREAM.md)。
 - 网页图标与字标资源归口见 [品牌资源说明](branding/README.md)；本项目仅供技术学习与个人持有合法游戏镜像运行测试使用，严禁用于商业或未授权分发。

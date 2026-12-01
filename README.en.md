@@ -99,6 +99,8 @@ Other deployment and build modes are covered in the documentation site ([ppsspw.
 
 ## License & Upstream Attribution
 
+**Separate documentation licensing:** Original documentation content included in the official documentation site for which CyberNova holds the necessary rights is additionally licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), for publication through the planned [central documentation site](https://docs.cbnv.me/ppsspw/). This non-exclusive grant does not extend to software code, third-party materials, or separately licensed assets and does not revoke or restrict any existing license. See [ASSETS_LICENSES.md](ASSETS_LICENSES.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for scope and contribution requirements.
+
 - Combined project outputs are licensed under [GNU AGPLv3](LICENSE) (`AGPL-3.0-only`), built upon `GPL-2.0-or-later` upstream PPSSPP sources with original notices and [LICENSE.TXT](LICENSE.TXT) preserved.
 - Bundled third-party components (FFmpeg, SDL, glslang, FreeType, zstd, etc.) retain their directory-level licenses and locked commit provenance in [UPSTREAM.md](UPSTREAM.md).
 - Icon and brand wordmark assets are documented in [branding/README.md](branding/README.md). Intended strictly for technical evaluation and user-owned backups; commercial or unauthorized distribution is prohibited.
