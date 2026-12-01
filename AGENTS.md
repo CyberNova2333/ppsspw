@@ -65,3 +65,9 @@ Update the walkthrough for input/output or boundary changes and the code map for
 - 仅对具有明确授权的原创文档内容适用 CC BY-SA 4.0 独立授权；具体范围见 `ASSETS_LICENSES.md` 与 `CONTRIBUTING.md`。不修改现有 AGPLv3 附加条款。
 - 修复文档必须回到本项目；不得手工修改中央生成页面或未经授权跨仓提交。发布与域名切换遵循本项目现有分支和部署门禁。
 - 记录来源提交、构建及许可校验结果；未获公开批准的内容不得进入公开产物。文档构建不能代替业务验收。
+
+## 公共在线体验发布
+
+- `player-pages.yml` 仅允许 main 手动发布；复用锁定工具链全量构建，校验核心源码指纹、核心摘要、原许可和静态产物边界。禁止上传游戏、固件、诊断核心和缺少源码指纹的预编译包。
+- GitHub Pages 依赖原有 Service Worker 机制补充跨源隔离响应头；必须以全新浏览器在无原生隔离头的静态服务验证共享 WASM 内存和空游戏库启动，并验收实际线上版本。不可将预览、模拟 GPU 或无游戏启动宣称为完整游戏/真机验收。
+- 文档站独立位于 docs.cbnv.me/ppsspw/，旧域名用于在线体验；保留其他可选自托管发布方式。

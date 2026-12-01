@@ -14,7 +14,7 @@
   "order": 4,
   "repository": "https://github.com/CyberNova2333/ppsspw",
   "homepage": "https://ppsspw.cbnv.me",
-  "docsUrl": "https://ppsspw.cbnv.me/docs/",
+  "docsUrl": "https://docs.cbnv.me/ppsspw/",
   "license": "AGPL-3.0-only",
   "primaryLanguage": "C++",
   "techStack": [

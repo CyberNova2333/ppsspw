@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPLv3-blue.svg" alt="License: AGPL-3.0" /></a>
-  <a href="https://ppsspw.cbnv.me/en/docs/"><img src="https://img.shields.io/badge/Docs-ppsspw.cbnv.me-0ea5e9.svg" alt="Docs" /></a>
+  <a href="https://docs.cbnv.me/ppsspw/en/docs/"><img src="https://img.shields.io/badge/Docs-docs.cbnv.me-0ea5e9.svg" alt="Docs" /></a>
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://ppsspw.cbnv.me/en/docs/">Docs Site</a> · <a href="docs-site/en/api-reference/index.md">API &amp; Component Reference</a> · <a href="repo-docs/README.md">Source Guide (ZH)</a>
+  <a href="https://docs.cbnv.me/ppsspw/en/docs/">Docs Site</a> · <a href="docs-site/en/api-reference/index.md">API &amp; Component Reference</a> · <a href="repo-docs/README.md">Source Guide (ZH)</a>
 </p>
 
 **PPSSPW** (**P**layStation **P**ortable **S**imulator **S**uitable for **P**laying on the **W**eb) is a self-contained browser packaging of upstream `ppsspp-wasm` and `ppsspp-web` (see also [API & Component Reference](docs-site/en/api-reference/index.md)). The repository vendors the Angular web shell, minimal core C++ patches, build/verification tooling, and an optional Ad Hoc relay stack while shipping **zero PSP games, BIOS files, or private CDN credentials**.
@@ -61,7 +61,7 @@ python3 server/serve-player.py
 pnpm --dir wasm-page test && python3 -m unittest discover -s server/player-tests -v
 ```
 
-Other deployment and build modes are covered in the documentation site ([ppsspw.cbnv.me/en/docs](https://ppsspw.cbnv.me/en/docs/)):
+Other deployment and build modes are covered in the documentation site ([docs.cbnv.me/ppsspw/en/docs](https://docs.cbnv.me/ppsspw/en/docs/)):
 
 | Mode / Target | When to Use | Guide |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ Other deployment and build modes are covered in the documentation site ([ppsspw.
 
 ## License & Upstream Attribution
 
-**Separate documentation licensing:** Original documentation content included in the official documentation site for which CyberNova holds the necessary rights is additionally licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), for publication through the planned [central documentation site](https://docs.cbnv.me/ppsspw/). This non-exclusive grant does not extend to software code, third-party materials, or separately licensed assets and does not revoke or restrict any existing license. See [ASSETS_LICENSES.md](ASSETS_LICENSES.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for scope and contribution requirements.
+**Separate documentation licensing:** Original documentation content included in the official documentation site for which CyberNova holds the necessary rights is additionally licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), for publication through the [central documentation site](https://docs.cbnv.me/ppsspw/). This non-exclusive grant does not extend to software code, third-party materials, or separately licensed assets and does not revoke or restrict any existing license. See [ASSETS_LICENSES.md](ASSETS_LICENSES.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for scope and contribution requirements.
 
 - Combined project outputs are licensed under [GNU AGPLv3](LICENSE) (`AGPL-3.0-only`), built upon `GPL-2.0-or-later` upstream PPSSPP sources with original notices and [LICENSE.TXT](LICENSE.TXT) preserved.
 - Bundled third-party components (FFmpeg, SDL, glslang, FreeType, zstd, etc.) retain their directory-level licenses and locked commit provenance in [UPSTREAM.md](UPSTREAM.md).

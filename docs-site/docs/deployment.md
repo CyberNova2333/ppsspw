@@ -1,6 +1,6 @@
 # 部署模式与下载清单准备
 
-PPSSPW 把“构建工具链（Emscripten + Node/pnpm）”与“静态站点分发 / 中继服务”明确分离。生产站点只需要托管 `wasm-page/dist/ppsspp-web/` 静态目录并配置跨源隔离响应头，不需要在公网服务器上运行 C++ 编译器。
+PPSSPW 把“构建工具链（Emscripten + Node/pnpm）”与“静态站点分发 / 中继服务”明确分离。生产站点只需要托管 `wasm-page/dist/ppsspp-web/` 静态目录并启用跨源隔离（托管响应头或下述 Service Worker 方案），不需要在公网服务器上运行 C++ 编译器。
 
 ## 模式一：本地打包预览（推荐调试入口）
 
@@ -95,3 +95,11 @@ cd deploy/relay && ./deploy.sh
 # 当 RELAY_AUTH_MODE=keys 时在服务端本机签发密钥（无公网 HTTP 管理端）
 docker compose exec relay python3 /app/server/relay_admin.py issue --user player1 --ttl-hours 72
 ```
+
+## 模式四：GitHub Pages 纯静态体验站
+
+`player-pages.yml` 只接受 `main` 手动触发，复用固定 Emscripten/Node 工具链全量构建与原项目测试。打包前后核对核心源码指纹，禁止旧的未验证预编译包、诊断构建和游戏资源进入站点。可勾选 `skip_deploy` 仅验证。
+
+GitHub Pages 不需要后端服务，也不必设置平台原生 COOP/COEP 响应头：应用已有 `sw.js`，由它为同源导航及可处理的静态资源补充隔离响应头。首次注册后最多尝试三次重新加载，只有 `crossOriginIsolated` 为真且共享内存可用时才允许启动 WASM。发布前用无原生隔离头的静态服务及全新浏览器验证空游戏库启动；部署后核对线上来源提交并重复浏览器验收。
+
+公开体验入口使用原一级子域名 `https://ppsspw.cbnv.me/`；文档站在 `https://docs.cbnv.me/ppsspw/`。不预装游戏镜像或固件。若 Service Worker 被禁用或浏览器拒绝跨源隔离，需切换到支持的浏览器或使用可配置服务端响应头的自托管模式。GitHub Pages 的 HTML CSP 只能覆盖可通过 meta 生效的策略，不能等同于服务端 X-Frame-Options、nosniff 等完整响应头。

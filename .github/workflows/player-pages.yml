@@ -1,0 +1,109 @@
+name: 发布 PPSSPW GitHub Pages 体验站
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_deploy:
+        description: 仅全量构建与浏览器验证
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: portable-player-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: scripts/ci/Dockerfile
+          target: toolchain
+          tags: ppsspw-ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: 从固定源码执行完整测试与构建
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace ppsspw-ci bash -c '
+            set -euo pipefail
+            git config --global --add safe.directory /workspace
+            before="$(python3 scripts/fingerprint-wasm-source.py)"
+            bash scripts/ci/build.sh
+            after="$(python3 scripts/fingerprint-wasm-source.py)"
+            test "$before" = "$after"
+            python3 scripts/package-player.py --source-fingerprint "$after"
+            node scripts/ci/prepare-deploy.mjs
+            node scripts/ci/prepare-pages.mjs --out /workspace/wasm-page/dist/github-pages
+          '
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.21.0
+      - name: 在无服务器隔离头的环境验证实际浏览器与 WASM 启动
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+        run: node scripts/ci/verify-pages-browser.mjs wasm-page/dist/github-pages
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        if: ${{ !inputs.skip_deploy }}
+        with:
+          path: wasm-page/dist/github-pages
+  deploy:
+    if: github.ref == 'refs/heads/main' && !inputs.skip_deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        id: deployment
+  verify-live:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.21.0
+      - name: 等待本次发布标识并验收公网浏览器
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            let confirmed=false;
+            for(let i=0;i<30;i++){
+              try{
+                const r=await fetch("https://ppsspw.cbnv.me/demo-info.json?verify="+Date.now(),{signal:AbortSignal.timeout(10000),redirect:"error"});
+                if(r.ok && (await r.json()).sourceCommit===process.env.EXPECTED_SOURCE_SHA){confirmed=true;break;}
+              }catch{}
+              await new Promise(r=>setTimeout(r,5000));
+            }
+            assert.ok(confirmed,"新发布版本未可见");
+          '
+          node scripts/ci/verify-pages-browser.mjs https://ppsspw.cbnv.me

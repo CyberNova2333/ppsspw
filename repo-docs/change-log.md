@@ -254,3 +254,4 @@ Synced through 87d13482cf96cb38772a9743a37a93787706fcf6，本条对应随后提�
 - `repo-docs` 结构及源码定位校验与 `pnpm --dir docs-site run docs:build` 文档站构建通过；本轮未重编 `deps/ppsspp-wasm` 原生核心。
 
 Synced through afb8fe313765589de1c3e8934d72778ac6374949，本条对应随后提交的工作树。
+| 2026-12-01 | GitHub Pages 体验站 | Synced through 2fe144ec；补充纯静态发布、现有 SW 隔离机制和核心来源核验 | 243 前端、10 服务端、9 部署准备、15 打包测试通过；无原生隔离头的本地浏览器完成空游戏库共享内存启动（未验证来源的预编译核心，仅用于可行性测试） | 正式构建与公网发布由新增工作流单独验收 |

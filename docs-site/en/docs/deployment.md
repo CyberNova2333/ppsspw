@@ -1,6 +1,6 @@
 # Deployment, Headers & Manifests
 
-PPSSPW separates heavy C++/Emscripten compilation from lightweight static hosting. Production serving only needs `wasm-page/dist/ppsspp-web/` plus strict cross-origin isolation HTTP headers.
+PPSSPW separates heavy C++/Emscripten compilation from lightweight static hosting. Production serving only needs `wasm-page/dist/ppsspp-web/` plus cross-origin isolation (native headers or the Service Worker mechanism below).
 
 ## 1. Local Packaged Preview
 
@@ -55,3 +55,11 @@ python3 scripts/create-game-manifest.py path/to/game.iso \
 
 - Limits enforced by `create-game-manifest.py` and `online-games.js`: `64 KiB`–`16 MiB` chunks (default `4 MiB`), `<= 8 GiB` game size, `<= 1 MiB` manifest JSON, `1–6` HTTPS sources (HTTP allowed only on `localhost` / `127.0.0.1` / `[::1]`).
 - Optional Ad Hoc relay deployment lives separately in `deploy/relay/` (`compose.yml` + `Caddyfile` exposing `/healthz` and `/adhoc`; configured via `.env.example` `RELAY_AUTH_MODE=open|keys`, `RELAY_MAX_CONNECTIONS=512`, `RELAY_TIMEOUT=60`).
+
+## 4. GitHub Pages static playground
+
+Run `player-pages.yml` manually on `main` (or select `skip_deploy` for build-only verification). It uses the locked toolchain, full source build and existing tests, verifies the core source fingerprint before/after compilation, and rejects unverified prebuilt cores, diagnostic builds and game resources.
+
+GitHub Pages needs no backend: the existing `sw.js` supplies COOP/COEP/CORP on handled same-origin responses. Initial registration may require a reload, bounded to three attempts. WASM startup requires actual cross-origin isolation and shared memory. A fresh Chromium profile tests the empty game library before deployment on a static server without isolation headers, and the public deployment repeats that check against its source commit.
+
+The player uses `https://ppsspw.cbnv.me/`; documentation uses `https://docs.cbnv.me/ppsspw/`. No game images or firmware are bundled. If Service Workers or isolation are unavailable, use a supported browser or a host with native response-header configuration. HTML CSP covers only directives supported by meta; it cannot replace all server security headers.
