@@ -136,6 +136,15 @@
 
 验证需在完整核心中检查栏目选中、手动导航、滚动与焦点恢复；实际已执行的项目及设备边界见[指南变更记录](change-log.md)。
 
+## `docs-site/`
+
+中央文档的主题源码与导航在本仓维护，编译快照与播放器构建分开发布。
+
+| 重要代码 | 功能 | 关键符号 | 调用方 / 使用方 |
+| --- | --- | --- | --- |
+| [文档语言路由](../docs-site/.vitepress/theme/i18n.ts) | 识别实际项目前缀，尊重明确语言路径，保留语言菜单查询参数 | `checkAndApplyLanguageRedirect / syncLanguageOnRoute / setupLanguageRouteQuery` | 主题入口与路由监听；`docs-site/tests/i18n.test.mjs` 随 `docs:build` 执行 |
+| [文档显示模式](../docs-site/.vitepress/theme/Layout.vue) | 随页面切换显示模式；偏好存储受限时保留当前页面操作 | `evaluateRouteMode / toggleManual` | 文档主题布局与语言监听 |
+
 ## `deploy/relay/`
 
 自托管 Ad Hoc 中继容器编排与 TLS 反代配置；独立于静态玩家前端与 GitHub Pages 文档站点部署。

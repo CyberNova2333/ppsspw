@@ -52,9 +52,12 @@ function triggerToast(message, showUndo = false, duration = 6500) {
 
 function evaluateRouteMode(isUserNavigation = false) {
   if (typeof window === "undefined") return;
-  const manual = localStorage.getItem(STORAGE_KEY_MANUAL);
-  const autoDisabled =
-    localStorage.getItem(STORAGE_KEY_AUTO_DISABLED) === "true";
+  let manual = null;
+  let autoDisabled = false;
+  try {
+    manual = localStorage.getItem(STORAGE_KEY_MANUAL);
+    autoDisabled = localStorage.getItem(STORAGE_KEY_AUTO_DISABLED) === "true";
+  } catch {}
 
   if (manual === "on") {
     applyMode(true);
@@ -84,11 +87,13 @@ function evaluateRouteMode(isUserNavigation = false) {
     if (!autoDisabled) {
       applyMode(true);
       // 若当前从官网进入文档部分，或首次进入文档，弹出 Toast
+      let toastShown = false;
+      try { toastShown = !!sessionStorage.getItem("cbnv_serious_toast_shown"); } catch {}
       if (
         isUserNavigation ||
-        !sessionStorage.getItem("cbnv_serious_toast_shown")
+        !toastShown
       ) {
-        sessionStorage.setItem("cbnv_serious_toast_shown", "true");
+        try { sessionStorage.setItem("cbnv_serious_toast_shown", "true"); } catch {}
         triggerToast("检测到您正在读文档，已为您减少界面干扰。", true, 7000);
       }
     } else {
@@ -99,8 +104,10 @@ function evaluateRouteMode(isUserNavigation = false) {
 
 function undoSerious() {
   // 点击撤销：所有项目文档站都不会自动进入简约模式
-  localStorage.setItem(STORAGE_KEY_AUTO_DISABLED, "true");
-  localStorage.removeItem(STORAGE_KEY_MANUAL);
+  try {
+    localStorage.setItem(STORAGE_KEY_AUTO_DISABLED, "true");
+    localStorage.removeItem(STORAGE_KEY_MANUAL);
+  } catch {}
   applyMode(false);
   triggerToast("已撤销简约模式，后续阅读文档将默认保持质感呈现。", false, 4500);
 }
@@ -108,7 +115,7 @@ function undoSerious() {
 function toggleManual() {
   const next = !isSeriousMode.value;
   applyMode(next);
-  localStorage.setItem(STORAGE_KEY_MANUAL, next ? "on" : "off");
+  try { localStorage.setItem(STORAGE_KEY_MANUAL, next ? "on" : "off"); } catch {}
   if (next) {
     triggerToast("已切换为简约模式，界面已精简为克制阅读风格。", false, 4500);
   } else {
@@ -119,7 +126,7 @@ function toggleManual() {
 onMounted(() => {
   previousPathWasHome = isHome.value;
   evaluateRouteMode(false);
-  setupLanguageSwitcherListener();
+  setupLanguageSwitcherListener(site.value?.base || '/');
   checkAndApplyLanguageRedirect(site.value?.base || '/');
 });
 
@@ -127,7 +134,7 @@ watch(
   () => route.path,
   (newPath) => {
     evaluateRouteMode(true);
-    syncLanguageOnRoute(newPath);
+    syncLanguageOnRoute(newPath, site.value?.base || '/');
   }
 );
 </script>

@@ -99,6 +99,8 @@
 
 公开体验站由 [`player-pages.yml`](../../.github/workflows/player-pages.yml) 从 `main` 手动发布。流程完整编译播放器、核对源码指纹与许可，导出整站后再验证无原生隔离响应头的浏览器启动。历史 `/docs/` 与 `/en/docs/` 入口随整站生成，分别跳转到 [中文文档](https://docs.cbnv.me/ppsspw/docs/) 与 [英文文档](https://docs.cbnv.me/ppsspw/en/docs/)；首页、核心与游戏库入口继续由原播放器提供。启用 JavaScript 时保留查询参数与锚点，目标域名和路径固定；禁用 JavaScript 时使用固定目标的自动跳转，并保留可点击链接与 canonical。维护入口见 [`writeDocsRedirects / exportPages`](../../scripts/ci/prepare-pages.mjs)，不能只上传兼容页覆盖播放器整站。
 
+中央文档按实际项目路径识别语言：明确的 `/en/`、英文文档和中文文档深链以 URL 为准，只有项目根首页按已保存偏好或浏览器语言自动选择。桌面和手机语言菜单保留对等页面路径、查询参数与锚点，普通导航及目标显式查询不改写；显示偏好存储受限时仍可在当前页面切换简约模式。文档语言修复在本仓 [`i18n.ts`](../../docs-site/.vitepress/theme/i18n.ts) 与 [`Layout.vue`](../../docs-site/.vitepress/theme/Layout.vue) 维护，通过独立文档快照更新中央站，无须再次发布播放器。
+
 ## 检查这条解释
 
 ```sh
