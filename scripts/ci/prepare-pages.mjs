@@ -13,6 +13,40 @@ const sha = /^[a-f0-9]{64}$/;
 const git = (...args) => execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' }).trim();
 function require(ok, message) { if (!ok) throw new Error(message); }
 
+export async function writeDocsRedirects(out) {
+  const routes = [
+    ['docs', 'zh-CN', 'https://docs.cbnv.me/ppsspw/docs/', '文档已迁移', '打开 PPSSPW 中文文档'],
+    ['en/docs', 'en', 'https://docs.cbnv.me/ppsspw/en/docs/', 'Documentation has moved', 'Open PPSSPW documentation'],
+  ];
+  for (const [path, lang, target, title, label] of routes) {
+    const html = `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${title} | PPSSPW</title>
+<link rel="canonical" href="${target}">
+<noscript><meta http-equiv="refresh" content="0;url=${target}"></noscript>
+</head>
+<body>
+<h1>${title}</h1>
+<p><a id="docs-link" href="${target}">${label}</a></p>
+<script>
+const target = new URL(${JSON.stringify(target)});
+target.search = location.search;
+target.hash = location.hash;
+document.getElementById('docs-link').href = target.href;
+location.replace(target.href);
+</script>
+</body>
+</html>
+`;
+    await mkdir(join(out, path), { recursive: true });
+    await writeFile(join(out, path, 'index.html'), html, { flag: 'wx' });
+  }
+}
+
 export async function exportPages(destination) {
   const out = resolve(destination);
   require(out !== resolve(OUTPUT) && !out.startsWith(resolve(OUTPUT) + sep), '输出目录不能位于原始构建目录内');
@@ -54,6 +88,7 @@ export async function exportPages(destination) {
       }
     }
     await copy(OUTPUT);
+    await writeDocsRedirects(out);
     // Only the subset of the original policy supported by HTML meta is applied here.
     // X-Frame-Options / frame-ancestors and server response headers require a capable host.
     const index=join(out,'index.html');

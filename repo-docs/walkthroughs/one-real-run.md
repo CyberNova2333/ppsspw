@@ -97,6 +97,8 @@
 
 [对应实现](../../server/serve-player.py)，定位 `PlayerServer / PlayerHandler / root；打包脚本 scripts/package-player.py`。
 
+公开体验站由 [`player-pages.yml`](../../.github/workflows/player-pages.yml) 从 `main` 手动发布。流程完整编译播放器、核对源码指纹与许可，导出整站后再验证无原生隔离响应头的浏览器启动。历史 `/docs/` 与 `/en/docs/` 入口随整站生成，分别跳转到 [中文文档](https://docs.cbnv.me/ppsspw/docs/) 与 [英文文档](https://docs.cbnv.me/ppsspw/en/docs/)；首页、核心与游戏库入口继续由原播放器提供。启用 JavaScript 时保留查询参数与锚点，目标域名和路径固定；禁用 JavaScript 时使用固定目标的自动跳转，并保留可点击链接与 canonical。维护入口见 [`writeDocsRedirects / exportPages`](../../scripts/ci/prepare-pages.mjs)，不能只上传兼容页覆盖播放器整站。
+
 ## 检查这条解释
 
 ```sh

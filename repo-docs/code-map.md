@@ -85,6 +85,7 @@
 | [构建验证顺序](../scripts/ci/build.sh) | 调用共用回归入口，再编译核心并打包网页 | `make test-ci / make wasm-release / make app-build-pages` | 构建任务入口；改动脚本不代表任务已执行 |
 | [清单生成工具](../scripts/create-game-manifest.py) | 按 64 KiB–16 MiB 切分镜像并计算每块 SHA-256 与 HTTPS 源约束 | `main / schemaVersion` | 部署在线分块镜像前的离线准备 |
 | [发布前门禁](../scripts/ci/prepare-deploy.mjs) | 检查随包许可、写入隔离响应头配置并核对部署标识 | `verifyLicenses / prepareDeployment / verifyStaticOutput` | EdgeOne 部署准备与校验步骤 |
+| [体验站整站导出](../scripts/ci/prepare-pages.mjs) | 核对源码与核心、复制完整播放器，并生成两个旧文档入口 | `exportPages / writeDocsRedirects` | `player-pages.yml`；`prepare-deploy.test.mjs` 验证固定跳转、参数保留与原资产不变 |
 | [独立图形后端浏览器入口](../scripts/open-edge.py) | 使用独立临时浏览器配置按指定图形后端拉起本地 PPSSPW 预览窗口 | `build_launch_env / launch_browser` | 开发者本机命令或 `edge_launcher` 后台调用 |
 
 打包边界的验证入口为 `server/player-tests/`；窗口尺寸分支由独立编译脚本执行，结果分别记录，不能互相替代。

@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { edgeoneConfig, httpsOrigin, prepareDeployment, verifyStaticOutput } from './prepare-deploy.mjs';
+import * as pages from './prepare-pages.mjs';
 import { verifyDeployment } from './verify-deployment.mjs';
 
 async function fixture(t) {
@@ -159,4 +161,55 @@ test('a new deployment changes its identity even when the emulator core is uncha
   assert.equal(current.revision, revision);
   assert.match(current.deploymentRevision, /^[a-f0-9]{64}$/);
   assert.notEqual(current.deploymentRevision, previous.deploymentRevision);
+});
+
+test('Pages adds only the two known docs redirects and preserves the player assets', async t => {
+  const { output } = await fixture(t);
+  const before = new Map();
+  for (const name of await readdir(output, { recursive: true })) {
+    const bytes = await readFile(join(output, name)).catch(error => {
+      if (error.code !== 'EISDIR') throw error;
+    });
+    if (bytes) before.set(name, bytes);
+  }
+  assert.equal(typeof pages.writeDocsRedirects, 'function');
+  await pages.writeDocsRedirects(output);
+  const routes = [
+    ['docs/index.html', 'zh-CN', 'https://docs.cbnv.me/ppsspw/docs/'],
+    ['en/docs/index.html', 'en', 'https://docs.cbnv.me/ppsspw/en/docs/'],
+  ];
+  for (const [path, lang, target] of routes) {
+    const html = await readFile(join(output, path), 'utf8');
+    assert.ok(html.includes(`<html lang="${lang}">`));
+    assert.ok(html.includes(`<link rel="canonical" href="${target}">`));
+    assert.ok(html.includes(`<noscript><meta http-equiv="refresh" content="0;url=${target}"></noscript>`));
+    assert.ok(html.includes(`<a id="docs-link" href="${target}">`));
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length, 1);
+    assert.doesNotMatch(html, /<script\s+src=/i);
+    for (const [search, hash] of [['', ''], ['?from=old&next=https%3A%2F%2Fother.invalid%2F', '#part-1'], ['?url=//other.invalid/%3Cscript%3E', '#//other.invalid/']]) {
+      let destination;
+      const link = { href: target };
+      runInNewContext(scripts[0][1], {
+        URL,
+        location: { search, hash, replace(value) { destination = value; } },
+        document: { getElementById(id) { assert.equal(id, 'docs-link'); return link; } },
+      });
+      assert.equal(destination, target + search + hash);
+      assert.equal(link.href, destination);
+      assert.equal(new URL(destination).origin, 'https://docs.cbnv.me');
+    }
+  }
+  for (const [name, bytes] of before) assert.deepEqual(await readFile(join(output, name)), bytes, name);
+  const after = await readdir(output, { recursive: true });
+  assert.deepEqual(after.filter(name => !before.has(name) && name.endsWith('.html')).sort(), routes.map(([path]) => path).sort());
+});
+
+test('Pages refuses to overwrite an existing document entry', async t => {
+  const { output } = await fixture(t);
+  await mkdir(join(output, 'docs'));
+  await writeFile(join(output, 'docs/index.html'), 'existing document');
+  assert.equal(typeof pages.writeDocsRedirects, 'function');
+  await assert.rejects(pages.writeDocsRedirects(output), { code: 'EEXIST' });
+  assert.equal(await readFile(join(output, 'docs/index.html'), 'utf8'), 'existing document');
 });
