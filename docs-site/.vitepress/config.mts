@@ -104,6 +104,8 @@ export default defineConfig({
               text: 'Architecture & Decisions',
               items: [
                 { text: 'Architecture & Interactive Diagram', link: '/en/docs/architecture' },
+                { text: 'One Real Run (Source Walkthrough)', link: '/en/docs/walkthrough' },
+                { text: 'Code Map by Responsibility', link: '/en/docs/code-map' },
                 { text: 'Decisions, ADRs & Investigations', link: '/en/docs/decisions' },
               ],
             },
