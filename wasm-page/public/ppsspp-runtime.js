@@ -2965,6 +2965,10 @@ function updateFrameflowStatusText(stats) {
     statusEl.textContent = "正在加载 GameFI (" + stats.label + ") 模型…";
     return;
   }
+  if (stats.srBypassed) {
+    statusEl.textContent = "GameFI 已随 GameSR 暂停，当前显示游戏原画面。";
+    return;
+  }
   if (stats.thermalBypass) {
     statusEl.textContent = "GameFI (" + stats.label + ") · GPU 负载过高已自动直通";
     return;
@@ -3002,6 +3006,10 @@ function updateGamesrStatusText(stats) {
   }
   if (stats.srLoading) {
     statusEl.textContent = "正在加载 GameSR (" + stats.srLabel + ") 模型…";
+    return;
+  }
+  if (stats.srBypassed) {
+    statusEl.textContent = "GameSR 持续跟不上游戏，已切回原画面。关闭后重新开启可重试。";
     return;
   }
   const backend = (stats.backend || "").toUpperCase() + (stats.precision ? " " + stats.precision : "");

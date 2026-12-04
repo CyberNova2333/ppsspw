@@ -129,16 +129,16 @@ void main() {
 `;
 
 // 3x3 Conv2D (+ optional PReLU) with MRT outputting up to 4 vec4 layers (16 channels) per pass
-function buildConvFS(mrtCount) {
+function buildConvFS(mrtCount, inputGroups = 0, residual = false) {
   const outs = [];
   const accs = [];
-  const inits = [];
   const inner = [];
   const epilogue = [];
   for (let m = 0; m < mrtCount; m++) {
     outs.push(`layout(location = ${m}) out vec4 o${m};`);
     accs.push(`vec4 acc${m} = texelFetch(uBiasPrelu, ivec2(uOutBase + ${m}, 0), 0);`);
-    inner.push(`
+    inner.push(inputGroups ? `
+      acc${m} += xv * weights[(${m} * 9 + tap) * ${inputGroups} + gi];` : `
       int wy${m} = (uOutBase + ${m}) * 9 + tap;
       vec4 w${m}_0 = texelFetch(uWeight, ivec2(gi4 + 0, wy${m}), 0);
       vec4 w${m}_1 = texelFetch(uWeight, ivec2(gi4 + 1, wy${m}), 0);
@@ -149,7 +149,11 @@ function buildConvFS(mrtCount) {
     epilogue.push(`
       vec4 sl${m} = texelFetch(uBiasPrelu, ivec2(uOutBase + ${m}, 1), 0);
       o${m} = max(acc${m}, vec4(0.0)) + min(acc${m}, vec4(0.0)) * sl${m};
-    `);
+    ` + (residual ? `
+      // The separate convolution pass stores RGBA16F before the addition.
+      o${m} = vec4(unpackHalf2x16(packHalf2x16(o${m}.xy)),
+                   unpackHalf2x16(packHalf2x16(o${m}.zw))) + texelFetch(uResidual, ivec3(op, ${m}), 0);
+    ` : ''));
   }
   return `#version 300 es
 precision highp float;
@@ -157,7 +161,10 @@ precision highp int;
 precision highp sampler2D;
 precision highp sampler2DArray;
 uniform sampler2DArray uIn;
-uniform sampler2D uWeight;
+${residual ? 'uniform sampler2DArray uResidual;' : ''}
+${inputGroups
+  ? `layout(std140) uniform Kernel { mat4 weights[${mrtCount * 9 * inputGroups}]; };`
+  : 'uniform sampler2D uWeight;'}
 uniform sampler2D uBiasPrelu;
 uniform ivec2 uInSize;
 uniform int uInGroups;
@@ -176,7 +183,7 @@ void main() {
       int sx = ix0 + kx;
       if (sx < 0 || sx >= uInSize.x) continue;
       int tap = ky * 3 + kx;
-      for (int gi = 0; gi < uInGroups; gi++) {
+      for (int gi = 0; gi < ${inputGroups || 'uInGroups'}; gi++) {
         vec4 xv = texelFetch(uIn, ivec3(sx, sy, gi), 0);
         int gi4 = gi * 4;
         ${inner.join('\n')}
@@ -624,6 +631,7 @@ uniform sampler2DArray uDelta;
 uniform ivec2 uSrcSize;
 uniform ivec2 uOutSize;
 uniform int uFlipSrcY;
+uniform int uDisplay;
 out vec4 o0;
 
 vec3 fetchSrc(int x, int y) {
@@ -642,6 +650,7 @@ float pickSub(vec4 v, int sub) {
 
 void main() {
   ivec2 op = ivec2(gl_FragCoord.xy);
+  if (uDisplay != 0) op.y = uOutSize.y - 1 - op.y;
   float fx = (float(op.x) + 0.5) * (float(uSrcSize.x) / float(uOutSize.x)) - 0.5;
   float fy = (float(op.y) + 0.5) * (float(uSrcSize.y) / float(uOutSize.y)) - 0.5;
   int x0 = int(floor(fx));
@@ -745,8 +754,8 @@ function createTex2D(gl, w, h, internalFmt = gl.RGBA8, filter = gl.LINEAR) {
   return { tex, w, h, internalFmt };
 }
 
-/** Pack Conv2D weights [cout, cin, 3, 3] into RGBA16F TEXTURE_2D of size (G_in*4, G_out*9). */
-function uploadConvWeights(gl, wF32, bF32, preluF32, shape) {
+/** Pack Conv2D weights [cout, cin, 3, 3] by output group, tap, input group and output lane. */
+function uploadConvWeights(gl, wF32, bF32, preluF32, shape, kernel) {
   const [cout, cin] = shape;
   const gIn = Math.ceil(cin / 4);
   const gOut = Math.ceil(cout / 4);
@@ -769,13 +778,23 @@ function uploadConvWeights(gl, wF32, bF32, preluF32, shape) {
     }
   }
 
-  const wTex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, wTex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, tw, th, 0, gl.RGBA, gl.FLOAT, packed);
+  let wTex = null;
+  let weightBuffer = null;
+  if (kernel) {
+    // Four successive RGBA weight vectors form the columns of one std140 mat4.
+    weightBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.UNIFORM_BUFFER, weightBuffer);
+    gl.bufferData(gl.UNIFORM_BUFFER, packed, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+  } else {
+    wTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, wTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, tw, th, 0, gl.RGBA, gl.FLOAT, packed);
+  }
 
   // Bias (row 0) + PReLU slope (row 1; 1.0 when no activation)
   const bp = new Float32Array(gOut * 2 * 4);
@@ -793,7 +812,7 @@ function uploadConvWeights(gl, wF32, bF32, preluF32, shape) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, gOut, 2, 0, gl.RGBA, gl.FLOAT, bp);
 
-  return { wTex, bpTex, gIn, gOut, cin, cout };
+  return { wTex, weightBuffer, kernel, bpTex, gIn, gOut, cin, cout };
 }
 
 export function probeWebGL2(canvasOrGl = null) {
@@ -907,6 +926,27 @@ export class WebGL2Engine {
     };
   }
 
+  _srKernel([cout, cin], residual = false) {
+    const gIn = Math.ceil(cin / 4);
+    const gOut = Math.ceil(cout / 4);
+    // One MRT draw and one block within the WebGL2 minimum block size.
+    // Leave uniform-buffer bindings to the host when it supplies the GL context.
+    if (!this.ownsContext || gOut > this.caps.maxDrawBuffers || gIn * gOut * 9 * 64 > 16384) return null;
+    const name = `srConv${gIn}x${gOut}${residual ? 'Add' : ''}`;
+    if (!(name in this.programs)) {
+      const gl = this.gl;
+      try {
+        const kernel = createProgram(gl, VS_QUAD, buildConvFS(gOut, gIn, residual));
+        gl.uniformBlockBinding(kernel.prog, gl.getUniformBlockIndex(kernel.prog, 'Kernel'), 0);
+        this.programs[name] = kernel;
+      } catch {
+        // Drivers that cannot link the specialized shader keep the texture kernel.
+        this.programs[name] = null;
+      }
+    }
+    return this.programs[name];
+  }
+
   loadModel(graph, manifest, bin) {
     const data = parseModel(graph, manifest, bin);
     const gl = this.gl;
@@ -921,7 +961,9 @@ export class WebGL2Engine {
             const w = data.weightsF32.get(op.w[0]);
             const b = data.weightsF32.get(op.w[1]);
             const p = op.w[2] ? data.weightsF32.get(op.w[2]) : null;
-            convWeights.set(key, uploadConvWeights(gl, w, b, p, data.shapes.get(op.w[0])));
+            const shape = data.shapes.get(op.w[0]);
+            const kernel = data.meta.task === 'sr' ? this._srKernel(shape) : null;
+            convWeights.set(key, uploadConvWeights(gl, w, b, p, shape, kernel));
           }
         } else if (op.op === 'repeat') {
           visit(op.body);
@@ -936,7 +978,8 @@ export class WebGL2Engine {
       info: () => data.info(),
       destroy: () => {
         for (const cw of convWeights.values()) {
-          gl.deleteTexture(cw.wTex);
+          if (cw.weightBuffer) gl.deleteBuffer(cw.weightBuffer);
+          if (cw.wTex) gl.deleteTexture(cw.wTex);
           gl.deleteTexture(cw.bpTex);
         }
         convWeights.clear();
@@ -954,7 +997,9 @@ export class WebGL2Engine {
   destroy() {
     for (const m of [...this.models]) m.destroy();
     const gl = this.gl;
-    for (const p of Object.values(this.programs)) gl.deleteProgram(p.prog);
+    for (const p of Object.values(this.programs)) {
+      if (p) gl.deleteProgram(p.prog);
+    }
     gl.deleteFramebuffer(this.fbo);
     gl.deleteVertexArray(this.vao);
     if (this.ownsContext) gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -994,6 +1039,7 @@ class WebGL2Session {
       useFilm: options.useFilm !== false,
       useRefine: options.useRefine !== false,
     });
+    if (this.isSr) this._fuseSrResiduals();
 
     // Allocate GPU textures for all intermediate tensors in plan
     this.tensors = new Map();
@@ -1021,6 +1067,28 @@ class WebGL2Session {
     this.addInput();
     this.addInput();
     this.addOutput();
+  }
+
+  _fuseSrResiduals() {
+    const { pairSteps, tensorMeta, finalIds } = this.plan;
+    const uses = new Map();
+    for (const step of pairSteps) {
+      for (const id of step.inIds) uses.set(id, (uses.get(id) || 0) + 1);
+    }
+    const outputs = new Set(Object.values(finalIds));
+    for (let i = 0; i + 1 < pairSteps.length; i++) {
+      const conv = pairSteps[i], add = pairSteps[i + 1];
+      if ((conv.op !== 'conv' && conv.op !== 'conv2d') || add.op !== 'add') continue;
+      const intermediate = conv.outIds[0];
+      if (add.inIds[0] !== intermediate || uses.get(intermediate) !== 1 || outputs.has(intermediate)) continue;
+      const value = tensorMeta.get(intermediate), skip = tensorMeta.get(add.inIds[1]);
+      if (value.c !== skip.c || value.w !== skip.w || value.h !== skip.h) continue;
+      const weights = this.model.convWeights.get(conv.w.join('|'));
+      const kernel = weights.kernel && this.engine._srKernel([weights.cout, weights.cin], true);
+      if (!kernel) continue;
+      pairSteps.splice(i, 2, { ...conv, outIds: add.outIds, residual: { kernel, input: add.inIds[1] } });
+      tensorMeta.delete(intermediate);
+    }
   }
 
   addInput() {
@@ -1123,21 +1191,30 @@ class WebGL2Session {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  _runConv(inTex, outTex, weightKey, stride) {
+  _runConv(inTex, outTex, weightKey, stride, residualStep) {
     const gl = this.gl;
     const cw = this.model.convWeights.get(weightKey);
     const maxMrt = this.engine.caps.maxDrawBuffers;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, inTex.tex);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, cw.wTex);
+    if (cw.kernel) {
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, cw.weightBuffer);
+    } else {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, cw.wTex);
+    }
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, cw.bpTex);
+    if (residualStep) {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.tensors.get(residualStep.input).tex);
+    }
 
     for (let base = 0; base < cw.gOut; ) {
       const cnt = Math.min(maxMrt, cw.gOut - base);
-      const p = this.engine.programs[`conv${cnt}`];
+      const p = residualStep?.kernel || cw.kernel || this.engine.programs[`conv${cnt}`];
       gl.useProgram(p.prog);
+      if (residualStep) gl.uniform1i(p.u('uResidual'), 3);
       gl.uniform1i(p.u('uIn'), 0);
       gl.uniform1i(p.u('uWeight'), 1);
       gl.uniform1i(p.u('uBiasPrelu'), 2);
@@ -1160,7 +1237,7 @@ class WebGL2Session {
     if (op === 'conv' || op === 'conv2d') {
       const inTex = this.tensors.get(step.inIds[0]);
       const outTex = this.tensors.get(step.outIds[0]);
-      this._runConv(inTex, outTex, step.w.join('|'), step.stride || 1);
+      this._runConv(inTex, outTex, step.w.join('|'), step.stride || 1, step.residual);
       return;
     }
 
@@ -1491,6 +1568,21 @@ class WebGL2Session {
 
   /** Run 2x super-resolution on `srcSlot` and store result into `outputs[outSlot]`. */
   upscale(srcSlot = 0, outSlot = 0) {
+    this._renderSr(srcSlot, this.outputs[outSlot]);
+  }
+
+  /** Present SR directly when reconstruction and the private display have identical pixel grids. */
+  upscaleToCanvas(srcSlot = 0) {
+    const gl = this.gl;
+    if (this.engine.ownsContext && this.outW === gl.drawingBufferWidth && this.outH === gl.drawingBufferHeight) {
+      this._renderSr(srcSlot, null);
+    } else {
+      this.upscale(srcSlot, 0);
+      this.present({ output: 0 });
+    }
+  }
+
+  _renderSr(srcSlot, outTex) {
     if (!this.isSr) throw new Error('upscale() requires a super-resolution model');
     const gl = this.gl;
     gl.disable(gl.BLEND);
@@ -1502,7 +1594,6 @@ class WebGL2Session {
       this._execStep(step, 0.5);
     }
     const deltaTex = this.tensors.get(this.plan.finalIds.delta_lr);
-    const outTex = this.outputs[outSlot];
     const P = this.engine.programs.renderSr;
     gl.useProgram(P.prog);
     gl.activeTexture(gl.TEXTURE0);
@@ -1514,9 +1605,12 @@ class WebGL2Session {
     gl.uniform2i(P.u('uSrcSize'), this.width, this.height);
     gl.uniform2i(P.u('uOutSize'), this.outW, this.outH);
     gl.uniform1i(P.u('uFlipSrcY'), this.flipSrcY ? 1 : 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.engine.fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex.tex, 0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.uniform1i(P.u('uDisplay'), outTex === null ? 1 : 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, outTex === null ? null : this.engine.fbo);
+    if (outTex !== null) {
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex.tex, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    }
     gl.viewport(0, 0, this.outW, this.outH);
     this._drawQuad();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

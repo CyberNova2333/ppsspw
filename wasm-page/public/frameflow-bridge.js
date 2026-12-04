@@ -3,8 +3,8 @@
 /**
  * PPSSPW FrameFlow Bridge (GameFI Interpolation + GameSR 2x SR, Auto WebGPU Compute / WebGL2 Fragment Shader).
  *
- * Passively observes `#canvas`'s WebGL2 draw calls via WebGL2RenderingContext.prototype
- * (zero Emscripten GL state mutation) and captures each newly rendered PSP game frame
+ * Observes `#canvas`'s WebGL2 draw calls via WebGL2RenderingContext.prototype
+ * and captures each newly rendered PSP game frame
  * at the end of the synchronous draw turn (`queueMicrotask`, before browser composite):
  *  - Distinguishes real PSP game frames (offscreen FBO draws) from duplicate 60 Hz
  *    host ticks on 20/30 FPS PSP games.
@@ -64,12 +64,23 @@
   let srLastError = null;
   let srActive = false;
   let avgSrMs = 0;
+  let srBypassed = false;
+  let srWindow = null;
+  let lastSrWindow = null;
+  let srSlowWindows = 0;
+  let srCapture = null;
+  let slowCanvasUploads = 0;
+  let missedCanvasFrame = false;
 
   function isBridgeActive() {
-    return active || srActive;
+    return !srBypassed && (active || srActive);
   }
 
-  // WebGL2 observation on PPSSPP's #canvas (zero GL state mutation!)
+  // Capturing into our own framebuffer must not be counted as another game draw.
+  const gameGlProto = globalThis.WebGL2RenderingContext?.prototype;
+  const bindCaptureFramebuffer = gameGlProto?.bindFramebuffer;
+  const blitCaptureFramebuffer = gameGlProto?.blitFramebuffer;
+  let captureReadBufferHook;
   let gameCanvas = null;
   let gameGlRenderer = '';
   let currentFbo = null;
@@ -102,6 +113,7 @@
   let presentQueue = [];
   let subFrameTimer = null;
   let gpuBusy = false;
+  let gpuGeneration = 0;
   let glFence = null;
   let glFenceStartMs = 0;
   let resizeObserver = null;
@@ -124,6 +136,17 @@
   // ── 1. Hook WebGL2RenderingContext.prototype passively for #canvas ──────
   if (typeof WebGL2RenderingContext !== 'undefined' && WebGL2RenderingContext.prototype) {
     const glProto = WebGL2RenderingContext.prototype;
+
+    // READ_BUFFER belongs to the currently bound read framebuffer. Invalidate even
+    // on unrelated FBOs so the cache never depends on tracking their bindings.
+    const originalReadBuffer = glProto.readBuffer;
+    if (originalReadBuffer) {
+      captureReadBufferHook = function (mode) {
+        if (this === srCapture?.gl) srCapture.defaultReadBuffer = null;
+        return originalReadBuffer.call(this, mode);
+      };
+      glProto.readBuffer = captureReadBufferHook;
+    }
 
     const origBindFbo = glProto.bindFramebuffer;
     glProto.bindFramebuffer = function patchedBindFramebuffer(target, fbo) {
@@ -235,6 +258,7 @@
       rafMonitorId = 0;
       if (!isBridgeActive()) return;
       if (!document.hidden) {
+        if (srCapture) drainSrCapture(performance.now());
         if (lastRafTs > 0) {
           const dt = ts - lastRafTs;
           if (dt > 2 && dt < 250) {
@@ -292,6 +316,8 @@
   }
 
   function resetPacing() {
+    dropPendingCapture();
+    missedCanvasFrame = false;
     clearSubFrameTimer();
     clearGlFence();
     captureSlot = 0;
@@ -304,6 +330,7 @@
     menuPassthrough = false;
     presentQueue = [];
     gpuBusy = false;
+    gpuGeneration++;
   }
 
   function destroySession() {
@@ -315,12 +342,249 @@
   }
 
   function destroySrSession() {
+    releaseSrCapture();
+    slowCanvasUploads = 0;
     if (srSession) {
       srSession.destroy();
       srSession = null;
     }
     srSessionModelName = null;
     avgSrMs = 0;
+    resetSrGuard();
+    if (!active) resetPacing();
+  }
+
+  // Scale the displayed frame on the source GPU before moving pixels across
+  // contexts. Two pack buffers share one CPU array, and fences are polled without blocking.
+  function clearCapturePoll() {
+    if (srCapture?.pollTimer != null) {
+      clearTimeout(srCapture.pollTimer);
+      srCapture.pollTimer = null;
+    }
+  }
+
+  function scheduleCapturePoll() {
+    clearCapturePoll();
+    const capture = srCapture;
+    let attempts = 0;
+    function probe() {
+      capture.pollTimer = null;
+      if (capture !== srCapture || document.hidden) return;
+      drainSrCapture(performance.now());
+      // RAF and game draws continue to service long stalls and the overload guard.
+      if ((capture.pending.length || capture.readyAt !== null) && ++attempts < 10 &&
+          performance.now() - capture.capturedAt < 120) {
+        capture.pollTimer = setTimeout(probe, 4);
+      }
+    }
+    capture.pollTimer = setTimeout(probe, 4);
+  }
+
+  function releaseOldestRead(capture) {
+    const read = capture.pending.shift();
+    capture.gl.deleteSync(read.fence);
+    read.fence = null;
+    capture.free.push(read);
+  }
+
+  function dropPendingCapture() {
+    clearCapturePoll();
+    if (!srCapture) return;
+    while (srCapture.pending.length) {
+      releaseOldestRead(srCapture);
+      totalDropped++;
+    }
+    if (srCapture.readyAt !== null) {
+      srCapture.readyAt = null;
+      totalDropped++;
+    }
+  }
+
+  function releaseSrCapture() {
+    if (!srCapture) return;
+    dropPendingCapture();
+    if (srCapture.previousDraw) {
+      engine.gl.deleteSync(srCapture.previousDraw);
+      srCapture.previousDraw = null;
+    }
+    const { gl, free, fb, color } = srCapture;
+    gl.canvas.removeEventListener('webglcontextlost', disableSrCapture);
+    for (const read of free) gl.deleteBuffer(read.buffer);
+    gl.deleteFramebuffer(fb);
+    gl.deleteRenderbuffer(color);
+    srCapture = null;
+  }
+
+  function disableSrCapture() {
+    releaseSrCapture();
+    slowCanvasUploads = -1;
+  }
+
+  function createSrCapture() {
+    const gl = gameCanvas.getContext('webgl2');
+    const attrs = gl?.getContextAttributes();
+    if (!attrs || attrs.alpha || attrs.antialias || !blitCaptureFramebuffer ||
+        (gl.drawingBufferColorSpace && gl.drawingBufferColorSpace !== 'srgb')) return false;
+    const { width, height } = srSession;
+    const pixels = new Uint8Array(width * height * 4);
+    const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const rb = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const fb = gl.createFramebuffer(), color = gl.createRenderbuffer();
+    srCapture = { gl, fb, color, pixels, width, height, free: [], pending: [],
+      defaultReadBuffer: null, previousDraw: null, capturedAt: 0,
+      pollTimer: null, activeSlot: 0, readyAt: null };
+    try {
+      if (!fb || !color) return false;
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
+      bindCaptureFramebuffer.call(gl, gl.DRAW_FRAMEBUFFER, fb);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+      if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
+      // One slot can keep accepting a game frame while the other read is in flight.
+      // Allocation-limited devices can still use the first slot.
+      for (let i = 0; i < 2; i++) {
+        const buffer = gl.createBuffer();
+        if (!buffer) break;
+        const slot = { buffer, fence: null, capturedAt: 0 };
+        srCapture.free.push(slot);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, pixels.byteLength, gl.STREAM_READ);
+        if (gl.getBufferParameter(gl.PIXEL_PACK_BUFFER, gl.BUFFER_SIZE) !== pixels.byteLength) {
+          srCapture.free.pop();
+          gl.deleteBuffer(buffer);
+          break;
+        }
+      }
+      if (!srCapture.free.length) return false;
+      gl.canvas.addEventListener('webglcontextlost', disableSrCapture);
+      return true;
+    } finally {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      bindCaptureFramebuffer.call(gl, gl.DRAW_FRAMEBUFFER, draw);
+    }
+  }
+
+  function queueSrCapture(now) {
+    const { gl, fb, free, pending, width, height } = srCapture;
+    const readSlot = free[free.length - 1];
+    // Session widths are even, so a full RGBA row meets all valid PACK_ALIGNMENTs.
+    if (gl.getParameter(gl.PACK_ROW_LENGTH) || gl.getParameter(gl.PACK_SKIP_ROWS) ||
+        gl.getParameter(gl.PACK_SKIP_PIXELS) || gl.canvas !== gameCanvas) return false;
+    const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    try {
+      bindCaptureFramebuffer.call(gl, gl.READ_FRAMEBUFFER, null);
+      // Some drivers synchronize with the renderer on this query.
+      if (srCapture.defaultReadBuffer === null || !captureReadBufferHook || gl.readBuffer !== captureReadBufferHook) {
+        srCapture.defaultReadBuffer = gl.getParameter(gl.READ_BUFFER);
+      }
+      if (srCapture.defaultReadBuffer !== gl.BACK) return false;
+      bindCaptureFramebuffer.call(gl, gl.DRAW_FRAMEBUFFER, fb);
+      if (scissor) gl.disable(gl.SCISSOR_TEST);
+      // Match the top-down row order of the ordinary DOM texture upload.
+      blitCaptureFramebuffer.call(gl, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight,
+        0, height, width, 0, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      bindCaptureFramebuffer.call(gl, gl.READ_FRAMEBUFFER, fb);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, readSlot.buffer);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      readSlot.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!readSlot.fence) return false;
+      readSlot.capturedAt = srCapture.capturedAt = now;
+      free.pop();
+      pending.push(readSlot);
+      gl.flush();
+      return true;
+    } finally {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+      if (scissor) gl.enable(gl.SCISSOR_TEST);
+      bindCaptureFramebuffer.call(gl, gl.READ_FRAMEBUFFER, read);
+      bindCaptureFramebuffer.call(gl, gl.DRAW_FRAMEBUFFER, draw);
+    }
+  }
+
+  function readSrCapture(now) {
+    const { gl, pending, pixels } = srCapture;
+    try {
+      // Fences from the same command stream signal in order. If the newest
+      // read is ready, the older one can retire without a CPU copy or upload.
+      const latest = pending[pending.length - 1];
+      let status = gl.clientWaitSync(latest.fence, 0, 0);
+      if (pending.length === 2) {
+        if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+          releaseOldestRead(srCapture);
+          totalDropped++;
+        } else if (status === gl.TIMEOUT_EXPIRED) {
+          status = gl.clientWaitSync(pending[0].fence, 0, 0);
+        }
+      }
+      if (status === gl.TIMEOUT_EXPIRED) return;
+      if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED) {
+        disableSrCapture();
+        return;
+      }
+      const read = pending[0];
+      if (now - read.capturedAt > 120 || gameCanvas.width !== lastSrcW || gameCanvas.height !== lastSrcH) {
+        releaseOldestRead(srCapture);
+        totalDropped++;
+        return;
+      }
+      const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+      try {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read.buffer);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
+      } finally {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+      }
+      // The other input texture can be filled while the GPU uses the active one.
+      srSession.pushFrame(1 - srCapture.activeSlot, pixels);
+      if (srCapture.readyAt !== null) {
+        totalDropped++;
+        if (srWindow) srWindow.replacedInputs++;
+      }
+      srCapture.readyAt = read.capturedAt;
+      releaseOldestRead(srCapture);
+    } catch {
+      disableSrCapture();
+    }
+  }
+
+  function drainSrCapture(now) {
+    // An uploaded input can serve the next draw. Keep newer pixels in their
+    // pack buffers until the draw queue can use another upload.
+    const deferUpload = gpuBusy && srCapture.readyAt !== null;
+    if (srCapture.pending.length && !deferUpload) readSrCapture(now);
+    if (!srCapture || srCapture.readyAt === null) return;
+    if (performance.now() - srCapture.readyAt > 120 ||
+        gameCanvas.width !== lastSrcW || gameCanvas.height !== lastSrcH) {
+      srCapture.readyAt = null;
+      if (!srCapture.pending.length) clearCapturePoll();
+      totalDropped++;
+      return;
+    }
+    pollGlFence();
+    if (srCapture.previousDraw) {
+      const gl = engine.gl;
+      if (gpuBusy) {
+        const status = gl.clientWaitSync(srCapture.previousDraw, 0, 0);
+        if (status === gl.TIMEOUT_EXPIRED) return;
+        if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED) {
+          disableSrCapture();
+          return;
+        }
+      }
+      gl.deleteSync(srCapture.previousDraw);
+      srCapture.previousDraw = null;
+    }
+    // Keep two submissions apart, but cap the delay at one 60 Hz refresh.
+    if (gpuBusy && performance.now() - glFenceStartMs < Math.min(1000 / 60, Math.max(12, avgSrMs * 0.65))) return;
+    srCapture.readyAt = null;
+    if (!srCapture.pending.length) clearCapturePoll();
+    srCapture.activeSlot = 1 - srCapture.activeSlot;
+    presentNow({ inputSlot: srCapture.activeSlot, output: 0 }, false);
   }
 
   function computeSessionSize(srcW, srcH) {
@@ -330,7 +594,6 @@
     let maxW = 960;
     let maxH = 544;
     if (srActive) {
-      const boxW = Math.round((gameCanvas?.getBoundingClientRect().width || srcW) * (window.devicePixelRatio || 1));
       if (pspScale <= 1) {
         maxW = 480;
         maxH = 272;
@@ -338,6 +601,7 @@
         maxW = (active || activeSrModelName === 'sr_std') ? 480 : 640;
         maxH = Math.round((maxW * 272) / 480);
       } else {
+        const boxW = Math.round((gameCanvas?.getBoundingClientRect().width || srcW) * (window.devicePixelRatio || 1));
         maxW = (!active && activeSrModelName === 'sr_lite' && boxW >= 1600 && perfTier === 0) ? 960 : (active ? 480 : 640);
         maxH = Math.round((maxW * 272) / 480);
       }
@@ -367,6 +631,7 @@
     const outW = needSr ? width * 2 : width;
     const outH = needSr ? height * 2 : height;
     const srcChanged = srcW !== lastSrcW || srcH !== lastSrcH;
+    if (srcChanged) dropPendingCapture();
     lastSrcW = srcW;
     lastSrcH = srcH;
 
@@ -493,6 +758,67 @@
     }
   }
 
+  function resetSrGuard() {
+    srWindow = null;
+    srSlowWindows = 0;
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    resetSrGuard();
+    dropPendingCapture();
+  });
+
+  // Count real game frames even when the previous GPU submission is still busy.
+  // A second check covers chains where the enhancement slows the game thread itself.
+  function checkSrThroughput(now, screenOnly) {
+    if (srWindow && srWindow.screenOnly !== screenOnly) resetSrGuard();
+    if (!srWindow || now - srWindow.start >= 700) {
+      const core = globalThis.readPpssppCorePerformance?.(globalThis.Module);
+      const clock = core?.emulating && core.sampleAgeMs < 250 ? core.emulatedUs : null;
+      if (srWindow) {
+        const elapsed = now - srWindow.start;
+        const outputs = totalPresented - srWindow.presented;
+        const simMs = clock !== null && srWindow.clock !== null ? (clock - srWindow.clock) / 1000 : 0;
+        // Screen-only games can repeat the same PSP frame on several host ticks.
+        let frames = srWindow.sources;
+        if (screenOnly) frames = simMs > 0 ? core.flips - srWindow.flips : 0;
+        const outputSlow = frames > 0 && outputs < frames * 0.75;
+        const clockSlow = frames > 0 && simMs > 0 && simMs < elapsed * 0.75;
+        srSlowWindows = outputSlow || clockSlow ? srSlowWindows + 1 : 0;
+        lastSrWindow = Object.freeze({
+          endedAt: now, elapsedMs: elapsed, emulatedMs: clock !== null && srWindow.clock !== null ? simMs : null,
+          frames, outputs, outputSlow, clockSlow, consecutiveSlow: srSlowWindows,
+          fullReadQueueSkips: srWindow.fullReadQueueSkips, replacedInputs: srWindow.replacedInputs,
+          pendingReads: srCapture?.pending.length ?? 0, inputReady: srCapture?.readyAt != null,
+          drawFences: Number(!!glFence) + Number(!!srCapture?.previousDraw),
+        });
+        if (srSlowWindows >= 2) {
+          srBypassed = true;
+          destroySession();
+          destroySrSession();
+          syncActiveOverlay();
+          emitStats(true);
+          return;
+        }
+      }
+      srWindow = { start: now, clock, flips: core?.flips, screenOnly, sources: 0, presented: totalPresented,
+        fullReadQueueSkips: 0, replacedInputs: 0 };
+    }
+    srWindow.sources++;
+  }
+
+  function trackGpuCompletion(onComplete) {
+    const generation = gpuGeneration;
+    gpuBusy = true;
+    engine.device.queue.onSubmittedWorkDone().then(() => {
+      if (generation !== gpuGeneration) return;
+      gpuBusy = false;
+      onComplete();
+    }, () => {
+      if (generation === gpuGeneration) gpuBusy = false;
+    });
+  }
+
   function presentNow(frame, isMid) {
     if (!isBridgeActive()) return;
     try {
@@ -502,31 +828,41 @@
           const baseTex = 'source' in frame ? session.inputTexture(frame.source) : session.outputTexture(frame.output ?? 0);
           srSession.setExternalInputTexture(0, baseTex);
         }
-        srSession.upscale(0, 0);
+        const inputSlot = frame.inputSlot ?? 0;
+        if (engineBackend === 'webgl2' && srSession.upscaleToCanvas) {
+          srSession.upscaleToCanvas(inputSlot);
+        } else {
+          srSession.upscale(inputSlot, 0);
+          if (engineBackend === 'webgpu') {
+            srSession.presentToContext(overlayGpuCtx, overlayGpuFmt, { output: 0 });
+          } else {
+            srSession.present({ output: 0 });
+          }
+        }
         if (!active && engineBackend === 'webgpu' && engine?.device?.queue?.onSubmittedWorkDone) {
-          gpuBusy = true;
-          engine.device.queue.onSubmittedWorkDone().then(() => {
+          trackGpuCompletion(() => {
             const dt = performance.now() - tSr;
             avgSrMs = avgSrMs ? avgSrMs * 0.8 + dt * 0.2 : dt;
-            gpuBusy = false;
-          }, () => {
-            gpuBusy = false;
           });
         } else if (!active && engineBackend === 'webgl2' && engine?.gl) {
           const gl = engine.gl;
-          clearGlFence();
-          glFenceStartMs = tSr;
-          glFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          const nextFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          if (srCapture && !nextFence) {
+            disableSrCapture();
+          } else {
+            if (srCapture && frame.inputSlot !== undefined && glFence) {
+              srCapture.previousDraw = glFence;
+            } else {
+              clearGlFence();
+            }
+            glFence = nextFence;
+            glFenceStartMs = tSr;
+          }
           gl.flush();
-          gpuBusy = true;
+          gpuBusy = !!glFence;
         } else {
           const dtSr = performance.now() - tSr;
           avgSrMs = avgSrMs ? avgSrMs * 0.8 + dtSr * 0.2 : dtSr;
-        }
-        if (engineBackend === 'webgpu') {
-          srSession.presentToContext(overlayGpuCtx, overlayGpuFmt, { output: 0 });
-        } else {
-          srSession.present({ output: 0 });
         }
       } else if (session && active) {
         if (engineBackend === 'webgpu') {
@@ -537,6 +873,7 @@
       } else {
         return;
       }
+      if (overlayCanvas?.hidden) setOverlayVisible(true);
       winPresented++;
       totalPresented++;
       if (isMid) {
@@ -544,7 +881,8 @@
         totalMid++;
       }
     } catch (err) {
-      lastError = String(err?.message || err);
+      if (srActive) srLastError = String(err?.message || err);
+      else lastError = String(err?.message || err);
     }
   }
 
@@ -571,9 +909,13 @@
   }
 
   function onGameFrameRendered(now, offscreenDraws, screenDraws) {
-    if (!gameCanvas || gameCanvas.width < 32 || gameCanvas.height < 32) return;
+    if (document.hidden || !gameCanvas || gameCanvas.width < 32 || gameCanvas.height < 32) return;
     if (!ensureSession(gameCanvas.width, gameCanvas.height)) return;
 
+    if (srActive && srSession && (offscreenDraws > 0 || (screenDraws > 0 && now - lastOffscreenFrameTime > 200))) {
+      checkSrThroughput(now, offscreenDraws === 0);
+      if (srBypassed) return;
+    }
     if (!active && srActive && srSession) {
       const isGameFrame = offscreenDraws > 0;
       if (isGameFrame) {
@@ -581,16 +923,44 @@
       } else if (!(screenDraws > 0 && now - lastOffscreenFrameTime > 200)) {
         return;
       }
+      winSources++;
+      totalSources++;
+      if (srCapture) drainSrCapture(now);
+      if (srCapture) {
+        if (now - lastStatsNotify >= 500) emitStats(false);
+        if (!srCapture.free.length) {
+          totalDropped++;
+          srWindow.fullReadQueueSkips++;
+          return;
+        }
+        try {
+          if (queueSrCapture(now)) {
+            scheduleCapturePoll();
+            return;
+          }
+        } catch { /* Resume ordinary capture on this session. */ }
+        disableSrCapture();
+      }
       pollGlFence();
       if (gpuBusy) {
+        missedCanvasFrame = true;
+        totalDropped++;
         if (now - lastStatsNotify >= 500) emitStats(false);
         return;
       }
       try {
+        const timed = engineBackend === 'webgl2' && slowCanvasUploads >= 0 &&
+          gameCanvas.width * gameCanvas.height >= 2 * srSession.width * srSession.height;
+        const start = timed ? performance.now() : 0;
         srSession.pushFrame(0, gameCanvas);
-        winSources++;
-        totalSources++;
+        if (timed) slowCanvasUploads = performance.now() - start >= 8 ? Math.min(2, slowCanvasUploads + 1) : 0;
         presentNow({ output: 0 }, false);
+        if (timed && slowCanvasUploads >= 2 && missedCanvasFrame) {
+          try {
+            if (!createSrCapture()) disableSrCapture();
+          } catch { disableSrCapture(); }
+        }
+        missedCanvasFrame = false;
       } catch (err) {
         srLastError = String(err?.message || err);
       }
@@ -702,13 +1072,9 @@
       subFrameTimer = setTimeout(drainPresentQueue, firstDelay);
 
       if (engineBackend === 'webgpu' && engine.device?.queue?.onSubmittedWorkDone) {
-        gpuBusy = true;
-        engine.device.queue.onSubmittedWorkDone().then(() => {
+        trackGpuCompletion(() => {
           const elapsed = performance.now() - t0;
           avgGpuMs = avgGpuMs ? avgGpuMs * 0.8 + elapsed * 0.2 : elapsed;
-          gpuBusy = false;
-        }, () => {
-          gpuBusy = false;
         });
       } else {
         avgGpuMs = 0;
@@ -741,11 +1107,14 @@
       label: cfg?.label || '关闭',
       effectiveModel: effectiveModelName,
       modelDowngraded: activeModelName === 'std' && effectiveModelName === 'lite',
-      active,
+      active: active && !srBypassed,
       loading,
       srPreset: requestedSrPreset,
       srLabel: srCfg?.label || '关闭',
-      srActive,
+      srActive: srActive && !srBypassed,
+      srBypassed,
+      srGuardWindow: lastSrWindow,
+      srCapturePath: srActive && !active && srCapture ? 'pixel-pack' : 'canvas',
       srLoading,
       srOutW: srSession?.outW || 0,
       srOutH: srSession?.outH || 0,
@@ -916,7 +1285,6 @@
   function syncActiveOverlay() {
     if (isBridgeActive()) {
       startRafMonitor();
-      setOverlayVisible(true);
       if (gameCanvas && gameCanvas.width >= 32 && gameCanvas.height >= 32) {
         ensureSession(gameCanvas.width, gameCanvas.height);
       }
@@ -964,6 +1332,7 @@
       activeModelName = cfg.model;
       effectiveModelName = cfg.model;
       activeFactor = cfg.factor;
+      if (!active) releaseSrCapture();
       if (modelChanged) destroySession();
       loading = false;
       active = true;
@@ -991,6 +1360,9 @@
 
   async function setSrPreset(preset, options) {
     const normalized = SR_PRESETS[preset] ? preset : 'off';
+    if (srBypassed && requestedSrPreset === normalized) return getStats();
+    if (requestedSrPreset !== normalized) lastSrWindow = null;
+    srBypassed = false;
     if (options?.powerPreference && options.powerPreference !== 'default') {
       powerPreference = options.powerPreference;
     }
