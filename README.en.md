@@ -34,6 +34,7 @@
 - **8 MiB Windowed ISO Access**: `BrowserFileLoader` proxies core `ReadAt` calls across an Emscripten pthread boundary into 256 KiB slices capped by an 8 MiB LRU cache, keeping large disc images out of `MEMFS`.
 - **OPFS Chunked Resume & ZSTD Streaming**: Remote manifests validate `HTTP 206` byte ranges with per-chunk SHA-256 checksums into OPFS sync handles under Web Locks, paired with `canOwn` sync takeovers and 1 MiB chunked ZSTD savestate reads.
 - **Render Scaling, Touch Controls & 8 ms Audio Pump**: Supports `1x`–`3x` internal resolution, multi-touch controls with a `60 ms` tap floor, DPI-first viewport resizing with a `720`-unit responsive UI tab threshold, and an `8 ms` clock-gated `AudioWorklet` (`SP-shim`).
+- **FrameFlow display settings** offer GameFI frame interpolation and GameSR 2× output upscaling. Both default to off and can run individually or together. Input normally comes from the game canvas and output uses a separate enhancement canvas, preferring WebGL2 with vendor-matched WebGPU as a fallback path.
 - **Sanitized Telemetry & Release Gates**: Exports sanitized FPS/timing JSON reports (no titles, URLs, or logs); CI preparation scripts reject unflagged `WASM_FRAME_TIMING` / `WASM_IR_BLOCK_PROFILE` diagnostic builds from shipping to production.
 - **Optional Self-Hosted Relay Stack**: Preserves a `PRO`/`PU1`/`PT1` WebSocket relay with `open`/`keys` SQLite auth (`LOCAL_ONLY = true` currently hides multiplayer and cloud tabs in the UI).
 

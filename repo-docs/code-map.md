@@ -4,6 +4,7 @@
 
 | 路径 | 职责 | 关键代码 | 与主流程的关系 |
 | --- | --- | --- | --- |
+| [GameSR 独立实验](../scripts/experiments/gamesr-shared-context/README.md) | 构建隔离预览、验证同上下文增强与原画恢复策略 | `prepare-preview.py / raw-512-recovery.js / qa-observe.js` | 只在显式实验副本运行，不改变正式播放器默认路径 |
 | `wasm-page/src/` | 页面外观与游玩控件布局 | `player-controls.css / styles.css` | 由 Angular 构建配置依次载入 |
 | `wasm-page/src/app/` | 页面结构、栏目与运行时脚本接线 | `app.html / ppsspp-runtime.ts` | Angular 入口调用 |
 | `wasm-page/public/` | 启动、触控、浏览器文件与存档的实际运行逻辑 | `ppsspp-runtime.js / touch-controls.js` | 页面按序载入 |

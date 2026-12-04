@@ -34,6 +34,7 @@
 - **8 MiB 分窗读盘与多线程调度**：`BrowserFileLoader` 通过 Emscripten 代理把核心 `ReadAt` 请求切回 JS 层 256 KiB 分块缓存（总上限 8 MiB），避免整包载入 `MEMFS`；仿真循环运行在独立 `pthread` 防止阻塞主线程。
 - **OPFS 断点下载与即时存档优化**：支持以 `HTTP 206` 与逐块 `SHA-256` 校验将远程分块清单落盘至 OPFS（Web Locks 互斥），结合 `canOwn` 所有权移交与 1 MiB 流式 ZSTD 解压缩降低读档内存尖峰。
 - **画质倍率、多指触控与 8 ms 音频泵**：支持 `1x`–`3x` 渲染内部分辨率、60 ms 最短轻触保底与失焦释放的屏幕手柄、DPI 优先刷新与 `720` 阈值原生设置分栏，以及基于 `SharedArrayBuffer` 与 `70 ms` 前瞻门控的 `AudioWorklet`（`SP-shim`）。
+- **FrameFlow 画面增强**可在「画质与操作」中开启。GameFI 在游戏原帧之间插帧，GameSR 将输出画面放大到 2×。两项默认关闭，可以单独使用或串联。默认从游戏 canvas 取帧、在独立增强 canvas 输出；WebGL2 优先，按厂商信息匹配的 WebGPU 为备用路径。
 - **脱敏性能采样与发布门禁**：网页可导出不含游戏名、URL 与日志的帧率/耗时 JSON；CI 发布校验脚本默认拦截带 `WASM_FRAME_TIMING` / `WASM_IR_BLOCK_PROFILE` 的诊断核心进入生产站点。
 - **可选中继服务栈**：保留可配置 `open`/`keys` SQLite 鉴权的 `PRO`/`PU1`/`PT1` WebSocket 中继栈（当前发行 UI 默认 `LOCAL_ONLY = true` 隐藏联机与云盘入口）。
 
