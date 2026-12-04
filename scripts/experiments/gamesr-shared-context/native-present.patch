@@ -1,0 +1,42 @@
+--- a/Common/GPU/OpenGL/GLRenderManager.cpp
++++ b/Common/GPU/OpenGL/GLRenderManager.cpp
+@@ -1,6 +1,7 @@
+ #include "ppsspp_config.h"
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten/threading.h>
++#include <emscripten.h>
+ #endif
+ #include "GLRenderManager.h"
+ #include "Common/GPU/OpenGL/GLFeatures.h"
+@@ -510,6 +511,16 @@
+ 			// This is the swapchain framebuffer flip.
+ 			if (swapFunction_) {
+ 				VLOG("  PULL: SwapFunction()");
++#ifdef __EMSCRIPTEN__
++				// The final render pass released its transient bindings. Only lend the
++				// default framebuffer when both native framebuffer caches agree.
++				if (!skipGLCalls_ && !IsVREnabled() && queueRunner_.AtBrowserBackbuffer()) {
++					EM_ASM({
++						const present = globalThis['ppsspwGameSrPresent'];
++						if (present) present(GLctx, GLctx.currentProgram);
++					});
++				}
++#endif
+ 				swapFunction_();
+ #ifdef PPSSPP_WASM_FRAME_TIMING
+ 				WasmFrameTiming::Submit(time_now_d());
+--- a/Common/GPU/OpenGL/GLQueueRunner.h
++++ b/Common/GPU/OpenGL/GLQueueRunner.h
+@@ -357,6 +357,12 @@
+ 
+ 	void RunSteps(const std::vector<GLRStep *> &steps, GLFrameData &frameData, bool skipGLCalls, bool keepSteps, bool useVR);
+ 
++#ifdef __EMSCRIPTEN__
++	bool AtBrowserBackbuffer() const {
++		return currentReadHandle_ == 0 && currentDrawHandle_ == 0;
++	}
++#endif
++
+ 	void CreateDeviceObjects();
+ 	void DestroyDeviceObjects();
+ 

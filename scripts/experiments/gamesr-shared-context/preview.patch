@@ -1,0 +1,329 @@
+--- a/frameflow-bridge.js
++++ b/frameflow-bridge.js
+@@ -71,6 +71,9 @@
+   let srCapture = null;
+   let slowCanvasUploads = 0;
+   let missedCanvasFrame = false;
++  let insidePrototype = false;
++  let firstScreenDrawAt = null;
++  let nativeScope = null;
+ 
+   function isBridgeActive() {
+     return !srBypassed && (active || srActive);
+@@ -171,7 +174,10 @@
+       if (currentFbo !== null) {
+         pendingOffscreenDraws++;
+       } else {
++        if (pendingScreenDraws === 0 && globalThis.sharedQA?.enabled)
++          firstScreenDrawAt = performance.now();
+         pendingScreenDraws++;
++        if (globalThis.sharedQA?.native) return;
+         if (!captureMicrotaskPending) {
+           captureMicrotaskPending = true;
+           queueMicrotask(onEndOfDrawTurn);
+@@ -190,15 +196,62 @@
+       if (typeof glProto[name] === 'function') {
+         const orig = glProto[name];
+         glProto[name] = function (...args) {
+-          if (isBridgeActive()) noteDraw(this);
++          if (!insidePrototype && isBridgeActive()) {
++            noteDraw(this);
++            const prototype = globalThis.sharedQA;
++            if (currentFbo === null && this.canvas === gameCanvas && prototype?.direct &&
++                !prototype.busy && !srBypassed) {
++              insidePrototype = true;
++              try {
++                prototype.pipe.captureDraw(name, args, () => orig.apply(this, args));
++              } finally {
++                insidePrototype = false;
++              }
++            }
++          }
+           return orig.apply(this, args);
+         };
+       }
+     }
+   }
+ 
++  globalThis.ppsspwGameSrPresent = (gl, program) => {
++    const qa = globalThis.sharedQA;
++    if (!qa?.native || gl.canvas !== gameCanvas) return;
++    if (!pendingScreenDraws || currentFbo !== null || !isBridgeActive()) {
++      pendingOffscreenDraws = pendingScreenDraws = 0;
++      firstScreenDrawAt = null;
++      return;
++    }
++    nativeScope = {gl, program};
++    try {
++      qa.handoff();
++      dispatchGameFrame();
++    } catch (error) {
++      qa.fail(error);
++    } finally {
++      nativeScope = null;
++    }
++  };
++
++  // Keep foreign offscreen draws out of the game's capture counters.
++  function runPrototypeWork(callback) {
++    const previous = insidePrototype;
++    insidePrototype = true;
++    try { callback(isBridgeActive() && !document.hidden); }
++    finally { insidePrototype = previous; }
++  }
++
++  function afterPrototypeHandoff(callback) {
++    return setTimeout(() => runPrototypeWork(callback), 0);
++  }
++
+   function onEndOfDrawTurn() {
+     captureMicrotaskPending = false;
++    if (!globalThis.sharedQA?.native) dispatchGameFrame();
++  }
++
++  function dispatchGameFrame() {
+     const off = pendingOffscreenDraws;
+     const scr = pendingScreenDraws;
+     pendingOffscreenDraws = 0;
+@@ -206,7 +259,8 @@
+     if (!isBridgeActive() || !gameCanvas || (off === 0 && scr === 0)) return;
+     lastTickOffscreen = off;
+     lastTickScreen = scr;
+-    onGameFrameRendered(performance.now(), off, scr);
++    try { onGameFrameRendered(performance.now(), off, scr); }
++    finally { firstScreenDrawAt = null; globalThis.sharedQA?.pipe.reset(); }
+   }
+ 
+   // ── 2. Overlay Layout & Canvas Visibility ───────────────────────────────
+@@ -493,6 +547,7 @@
+       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+       readSlot.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+       if (!readSlot.fence) return false;
++      globalThis.rbQA?.register(gl, readSlot.fence, 'read', now);
+       readSlot.capturedAt = srCapture.capturedAt = now;
+       free.pop();
+       pending.push(readSlot);
+@@ -581,10 +636,11 @@
+     }
+     // Keep two submissions apart, but cap the delay at one 60 Hz refresh.
+     if (gpuBusy && performance.now() - glFenceStartMs < Math.min(1000 / 60, Math.max(12, avgSrMs * 0.65))) return;
++    const qaSource = srCapture.readyAt;
+     srCapture.readyAt = null;
+     if (!srCapture.pending.length) clearCapturePoll();
+     srCapture.activeSlot = 1 - srCapture.activeSlot;
+-    presentNow({ inputSlot: srCapture.activeSlot, output: 0 }, false);
++    presentNow({ inputSlot: srCapture.activeSlot, output: 0, qaSource }, false);
+   }
+ 
+   function computeSessionSize(srcW, srcH) {
+@@ -759,6 +815,7 @@
+   }
+ 
+   function resetSrGuard() {
++    globalThis.sharedQA?.resetWidthTrial();
+     srWindow = null;
+     srSlowWindows = 0;
+   }
+@@ -770,8 +827,12 @@
+ 
+   // Count real game frames even when the previous GPU submission is still busy.
+   // A second check covers chains where the enhancement slows the game thread itself.
+-  function checkSrThroughput(now, screenOnly) {
++  function checkSrThroughput(now, screenOnly, source = now) {
+     if (srWindow && srWindow.screenOnly !== screenOnly) resetSrGuard();
++    const recovery = globalThis.sharedQA?.stepRawRecovery?.(now, screenOnly, source);
++    if (recovery === 'raw' || recovery === 'probe') return;
++    if (recovery === 'bypass') { bypassSr(now); return; }
++    if (recovery === 'resume') resetSrGuard();
+     if (!srWindow || now - srWindow.start >= 700) {
+       const core = globalThis.readPpssppCorePerformance?.(globalThis.Module);
+       const clock = core?.emulating && core.sampleAgeMs < 250 ? core.emulatedUs : null;
+@@ -792,19 +853,46 @@
+           pendingReads: srCapture?.pending.length ?? 0, inputReady: srCapture?.readyAt != null,
+           drawFences: Number(!!glFence) + Number(!!srCapture?.previousDraw),
+         });
+-        if (srSlowWindows >= 2) {
+-          srBypassed = true;
+-          destroySession();
+-          destroySrSession();
+-          syncActiveOverlay();
+-          emitStats(true);
+-          return;
++        if (!globalThis.rbQA?.observeSlow) {
++          if (globalThis.sharedQA?.keepRecovered640?.(lastSrWindow, srWindow)) {
++            // One more slow window can still trigger the ordinary guard.
++            srSlowWindows = 1;
++          } else if (globalThis.sharedQA?.reduceWidth(lastSrWindow)) {
++            srSlowWindows = 0;
++          } else {
++            globalThis.sharedQA?.inspectWidthTrial(lastSrWindow);
++            if (srSlowWindows >= 2) {
++              bypassSr(now);
++              return;
++            }
++          }
+         }
+       }
+       srWindow = { start: now, clock, flips: core?.flips, screenOnly, sources: 0, presented: totalPresented,
+         fullReadQueueSkips: 0, replacedInputs: 0 };
++    } else if (globalThis.sharedQA?.confirmingWidth && now - srWindow.start >= 200) {
++      // Match the full guard's frame count before this callback submits anything.
++      let frames = srWindow.sources;
++      if (screenOnly) {
++        const core = globalThis.readPpssppCorePerformance?.(globalThis.Module);
++        frames = core?.emulating && core.sampleAgeMs < 250 && srWindow.clock !== null &&
++            core.emulatedUs > srWindow.clock ? core.flips - srWindow.flips : 0;
++      }
++      if (globalThis.sharedQA.confirmWidthTrial(now, srWindow.start, frames)) {
++        bypassSr(now);
++        return;
++      }
+     }
+     srWindow.sources++;
++  }
++
++  function bypassSr(now) {
++    globalThis.sharedQA?.fallback(now);
++    srBypassed = true;
++    destroySession();
++    destroySrSession();
++    syncActiveOverlay();
++    emitStats(true);
+   }
+ 
+   function trackGpuCompletion(onComplete) {
+@@ -830,7 +918,8 @@
+         }
+         const inputSlot = frame.inputSlot ?? 0;
+         if (engineBackend === 'webgl2' && srSession.upscaleToCanvas) {
+-          srSession.upscaleToCanvas(inputSlot);
++          if (globalThis.rbQA?.transfer) srSession.present({ source: inputSlot });
++          else srSession.upscaleToCanvas(inputSlot);
+         } else {
+           srSession.upscale(inputSlot, 0);
+           if (engineBackend === 'webgpu') {
+@@ -847,6 +936,7 @@
+         } else if (!active && engineBackend === 'webgl2' && engine?.gl) {
+           const gl = engine.gl;
+           const nextFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
++          if (nextFence) globalThis.rbQA?.register(gl, nextFence, 'draw', frame.qaSource, tSr);
+           if (srCapture && !nextFence) {
+             disableSrCapture();
+           } else {
+@@ -913,7 +1003,7 @@
+     if (!ensureSession(gameCanvas.width, gameCanvas.height)) return;
+ 
+     if (srActive && srSession && (offscreenDraws > 0 || (screenDraws > 0 && now - lastOffscreenFrameTime > 200))) {
+-      checkSrThroughput(now, offscreenDraws === 0);
++      checkSrThroughput(now, offscreenDraws === 0, firstScreenDrawAt ?? now);
+       if (srBypassed) return;
+     }
+     if (!active && srActive && srSession) {
+@@ -925,12 +1015,69 @@
+       }
+       winSources++;
+       totalSources++;
++      globalThis.rbQA?.source(now);
++      const prototype = globalThis.sharedQA;
++      if (prototype?.enabled) {
++        insidePrototype = true;
++        try {
++          const source = prototype.pipe.capturedAt ?? firstScreenDrawAt ?? now;
++          const hidden = prototype.recoveryRaw;
++          if (hidden) {
++            // The core has already drawn its current full-resolution image.
++            // Leave it untouched while a bounded offscreen recovery trial runs.
++            prototype.rawFrame(now, source);
++            if (!prototype.recoveryProbe) return;
++          }
++          const prepared = prototype.takePrepared(now);
++          if (!prepared && (prototype.busy || prototype.reserveWidthSlot(
++              now, srWindow, totalPresented, source, nativeScope, afterPrototypeHandoff, runPrototypeWork))) {
++            if (!hidden) prototype.hold(nativeScope);
++            prototype.missed();
++            totalDropped++;
++            return;
++          }
++          const result = prototype.pipe.render({
++            nativeScope: prototype.snapshot ? null : nativeScope,
++            profile: prototype.profile,
++            raw: rbQA.transfer,
++            fromScreen: !prototype.direct,
++            reference: srSession,
++            verify: !hidden && prototype.verify(),
++            present: !hidden,
++            extra: prototype.extra,
++            prepared,
++          });
++          if (result) {
++            prototype.completed(result, hidden);
++            const gl = prototype.pipe.gl;
++            const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
++            prototype.sample(gl, fence, prepared?.source ?? source, prepared, hidden);
++            gl.flush();
++            if (!hidden) {
++              totalPresented++;
++              winPresented++;
++            }
++          } else {
++            if (hidden) prototype.fail(new Error('Hidden recovery probe could not render'));
++            prototype.missed();
++            totalDropped++;
++          }
++        } finally {
++          insidePrototype = false;
++        }
++        if (now - lastStatsNotify >= 500) emitStats(false);
++        return;
++      }
++      if (!srCapture && globalThis.rbQA?.forcePbo && slowCanvasUploads >= 0 && engineBackend === 'webgl2') {
++        try { if (!createSrCapture()) disableSrCapture(); } catch { disableSrCapture(); }
++      }
+       if (srCapture) drainSrCapture(now);
+       if (srCapture) {
+         if (now - lastStatsNotify >= 500) emitStats(false);
+         if (!srCapture.free.length) {
+           totalDropped++;
+           srWindow.fullReadQueueSkips++;
++          globalThis.rbQA?.full(srCapture, engine.gl, glFence);
+           return;
+         }
+         try {
+--- a/frameflow/webgl2-backend.js
++++ b/frameflow/webgl2-backend.js
+@@ -931,7 +931,7 @@
+     const gOut = Math.ceil(cout / 4);
+     // One MRT draw and one block within the WebGL2 minimum block size.
+     // Leave uniform-buffer bindings to the host when it supplies the GL context.
+-    if (!this.ownsContext || gOut > this.caps.maxDrawBuffers || gIn * gOut * 9 * 64 > 16384) return null;
++    if ((!this.ownsContext && !this.scopedSrKernels) || gOut > this.caps.maxDrawBuffers || gIn * gOut * 9 * 64 > 16384) return null;
+     const name = `srConv${gIn}x${gOut}${residual ? 'Add' : ''}`;
+     if (!(name in this.programs)) {
+       const gl = this.gl;
+@@ -1568,7 +1568,7 @@
+ 
+   /** Run 2x super-resolution on `srcSlot` and store result into `outputs[outSlot]`. */
+-  upscale(srcSlot = 0, outSlot = 0) {
+-    this._renderSr(srcSlot, this.outputs[outSlot]);
++  upscale(srcSlot = 0, outSlot = 0, beforeReconstruction) {
++    this._renderSr(srcSlot, this.outputs[outSlot], beforeReconstruction);
+   }
+ 
+   /** Present SR directly when reconstruction and the private display have identical pixel grids. */
+@@ -1582,7 +1582,7 @@
+     }
+   }
+ 
+-  _renderSr(srcSlot, outTex) {
++  _renderSr(srcSlot, outTex, beforeReconstruction) {
+     if (!this.isSr) throw new Error('upscale() requires a super-resolution model');
+     const gl = this.gl;
+     gl.disable(gl.BLEND);
+@@ -1593,6 +1593,7 @@
+       if (step.op === 'render_sr') continue;
+       this._execStep(step, 0.5);
+     }
++    beforeReconstruction?.();
+     const deltaTex = this.tensors.get(this.plan.finalIds.delta_lr);
+     const P = this.engine.programs.renderSr;
+     gl.useProgram(P.prog);
