@@ -273,6 +273,7 @@ async function boot() {
         data.rawFrames = [];
         data.rawRecoveryClocks = [];
         data.probeSubmitted = 0;
+        if (mode.includes('recover640-confirm-rawtrial-nativepoll')) data.nativePolls = [];
       }
       data.phases = [{at: data.started, passes: data.passes, extra: mode.includes('heavy') ? 16 : 0}];
     }
@@ -280,6 +281,37 @@ async function boot() {
   function session() {
     if (widthTrial) return width === 512 ? low : optimized;
     return mode.includes('generic') ? generic : optimized;
+  }
+  function pollRawBeforeNative() {
+    if (!data?.nativePolls || rawRecovery?.status !== 'raw' || outstanding !== 1) return;
+    const begin = performance.now();
+    if (begin >= rawRecovery.deadline || gl.isContextLost()) return;
+    const row = data.draw.at(-1);
+    for (const [fence, entry] of live) {
+      if (!entry.owned || entry.gl !== gl || entry.row !== row ||
+          entry.rawOwner !== rawRecovery || !row.hidden || row.width !== 512 || row.prepared) continue;
+      const record = {begin, source: row.source, queued: row.queued, frameId: row.frameId,
+        started: rawRecovery.started, lastBusyBefore: row.lastBusy, readyBefore: row.ready};
+      try {
+        // A single zero-timeout observation can retire a probe before this
+        // native callback reads the recovery clock. It never submits GPU work.
+        sample(fence, 'native', begin);
+        record.outcome = row.ready !== undefined ? 'ready' : live.has(fence) ? 'busy' : 'failed';
+        if (record.outcome === 'failed') rawRecovery.fail(performance.now(), 'probe-wait-failed');
+      } catch (error) {
+        record.outcome = 'error';
+        rawRecovery.fail(performance.now(), 'probe-wait-error');
+        data.errors.push('native probe observation failed: ' + String(error));
+        // Preserve the existing single retirement path even when the wait throws.
+        try { observe(fence, entry.gl.WAIT_FAILED, 'native', begin); }
+        catch (retireError) { data.errors.push('native probe retirement failed: ' + String(retireError)); }
+      } finally {
+        record.end = performance.now();
+        record.readyAfter = row.ready;
+        data.nativePolls.push(record);
+      }
+      return;
+    }
   }
   globalThis.sharedQA = {
     endRound() {
@@ -590,7 +622,9 @@ async function boot() {
       return mode.includes('snapshot');
     },
     handoff() {
+      if (!data) return;
       data.handoffs++;
+      pollRawBeforeNative();
       if (data.holdEpochs) {
         const now = performance.now();
         const slice = Math.floor((now - data.started - 2500) / 2500);
@@ -657,6 +691,7 @@ async function boot() {
         if (hidden) {
           row.hidden = true;
           rawRecovery.submitted(row);
+          live.get(f).rawOwner = rawRecovery;
           data.probeSubmitted++;
         }
         live.get(f).retired = () => {
@@ -747,14 +782,14 @@ function backend(gl) {
   backends.set(gl, b);
   return b;
 }
-function sample(f) {
+function sample(f, via = 'probe', started) {
   if (!f)
     return null;
   const entry = live.get(f);
   if (!entry)
     return true;
-  const pollStart = entry.timedPoll ? performance.now() : undefined;
-  observe(f, entry.wait(f, 0, 0), 'probe', pollStart);
+  const pollStart = started ?? (entry.timedPoll ? performance.now() : undefined);
+  observe(f, entry.wait(f, 0, 0), via, pollStart);
   return !live.has(f);
 }
 const qa = globalThis.rbQA = {
