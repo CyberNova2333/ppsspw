@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0.0",
+  "repository": "CyberNova2333/ppsspw",
+  "visibility": "public",
+  "category": "app",
+  "description": "基于 PPSSPP WebAssembly 的浏览器 PSP 模拟器，提供有界缓存的按需 ISO 读取、断点下载、触控与存档管理，以及可选 GameFI 插帧和 GameSR 2× 超分。",
+  "topics": [
+    "ppsspp",
+    "psp-emulator",
+    "webassembly",
+    "webgl2",
+    "streaming-iso",
+    "frame-interpolation",
+    "super-resolution"
+  ],
+  "homepage": "https://ppsspw.cbnv.me",
+  "license": "AGPL-3.0-only",
+  "readme": {
+    "primary": "zh-CN",
+    "languages": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "docsSite": {
+    "path": "docs-site",
+    "url": "https://docs.cbnv.me/ppsspw/"
+  },
+  "workflows": {
+    "ci": ".github/workflows/ci.yml",
+    "docsPages": ".github/workflows/docs-pages.yml"
+  }
+}
