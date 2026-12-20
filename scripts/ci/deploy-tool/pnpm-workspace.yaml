@@ -1,0 +1,7 @@
+# This pinned CLI uploads a prebuilt directory. Its skills installer uses a
+# bundled extractor; the separate npm dependency is unused by this command.
+overrides:
+  "edgeone@1.7.6>extract-zip": "-"
+  "edgeone@1.7.6>esbuild": 0.25.12
+  minimatch: 11.0.19
+  tar: 8.1.10
