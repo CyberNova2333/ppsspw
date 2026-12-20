@@ -2931,13 +2931,15 @@ function applyPlayerSettings(text, settings) {
 }
 
 const FRAMEFLOW_PREF_KEY = "ppsspp_frameflow_preset";
-const VALID_FRAMEFLOW_PRESETS = new Set(["off", "lite-2x", "std-2x", "lite-3x", "std-3x"]);
+// GameFI interpolation is suspended; only the off state is accepted.
+const VALID_FRAMEFLOW_PRESETS = new Set(["off"]);
+const FRAMEFLOW_SUSPENDED_MESSAGE = "GameFI 插帧已暂停流通，当前固定关闭。";
 const GAMESR_PREF_KEY = "ppsspp_gamesr_preset";
 const VALID_GAMESR_PRESETS = new Set(["off", "sr-lite", "sr-std"]);
 
 function loadFrameflowPreset() {
-  const saved = preferences.getItem(FRAMEFLOW_PREF_KEY) || "off";
-  return VALID_FRAMEFLOW_PRESETS.has(saved) ? saved : "off";
+  preferences.removeItem(FRAMEFLOW_PREF_KEY);
+  return "off";
 }
 
 function loadGamesrPreset() {
@@ -2945,47 +2947,13 @@ function loadGamesrPreset() {
   return VALID_GAMESR_PRESETS.has(saved) ? saved : "off";
 }
 
-function updateFrameflowStatusText(stats) {
+function updateFrameflowStatusText() {
   const statusEl = byId("player-frameflow-status");
   if (!statusEl) return;
-  if (stats?.softwareBlocked) {
-    statusEl.textContent = "检测到软件渲染器（未启用硬件 GPU 加速），已禁用 AI 插帧以避免降帧。";
-    const sel = byId("player-frameflow");
-    if (sel && sel.value !== "off") sel.value = "off";
-    preferences.removeItem(FRAMEFLOW_PREF_KEY);
-    return;
-  }
-  if (!stats || stats.preset === "off") {
-    statusEl.textContent = stats?.error
-      ? "GameFI 初始化失败：" + stats.error
-      : "实时光流插帧，开关即时生效，自动选用最佳硬件加速后端。";
-    return;
-  }
-  if (stats.loading) {
-    statusEl.textContent = "正在加载 GameFI (" + stats.label + ") 模型…";
-    return;
-  }
-  if (stats.srBypassed) {
-    statusEl.textContent = "GameFI 已随 GameSR 暂停，当前显示游戏原画面。";
-    return;
-  }
-  if (stats.thermalBypass) {
-    statusEl.textContent = "GameFI (" + stats.label + ") · GPU 负载过高已自动直通";
-    return;
-  }
-  if (stats.menuPassthrough) {
-    statusEl.textContent = "GameFI (" + stats.label + ") · 菜单直通（" + (stats.backend || "").toUpperCase() + "）";
-    return;
-  }
-  if (stats.bypassing) {
-    statusEl.textContent = "GameFI (" + stats.label + ") · 原生高帧率直通（" + stats.sourceFps + " FPS）";
-    return;
-  }
-  const backend = (stats.backend || "").toUpperCase() + (stats.precision ? " " + stats.precision : "");
-  const fpsPart = stats.outputFps > 0 ? " · " + stats.sourceFps + "→" + stats.outputFps + " FPS" : " · 已就绪";
-  const msPart = stats.avgGpuMs > 0 ? " · " + stats.avgGpuMs + " ms" : "";
-  const tierPart = stats.modelDowngraded ? " · 自动切 Lite 保流畅" : (stats.perfTier === 1 ? " · 节能档" : "");
-  statusEl.textContent = "GameFI (" + stats.label + ") · " + backend + fpsPart + msPart + tierPart;
+  const sel = byId("player-frameflow");
+  if (sel) { sel.value = "off"; sel.disabled = true; }
+  preferences.removeItem(FRAMEFLOW_PREF_KEY);
+  statusEl.textContent = FRAMEFLOW_SUSPENDED_MESSAGE;
 }
 
 function updateGamesrStatusText(stats) {
@@ -3001,7 +2969,7 @@ function updateGamesrStatusText(stats) {
   if (!stats || !stats.srPreset || stats.srPreset === "off") {
     statusEl.textContent = stats?.srError
       ? "GameSR 初始化失败：" + stats.srError
-      : "实时 2× AI 超分去马赛克，建议渲染分辨率设 1× 或 2×，可与插帧串联。";
+      : "实时 2× AI 超分去马赛克，建议渲染分辨率设 1× 或 2×。";
     return;
   }
   if (stats.srLoading) {
@@ -3028,11 +2996,12 @@ function ensureFrameflowSubscription(bridge) {
   }
 }
 
-function applyFrameflowSetting(preset) {
+function applyFrameflowSetting() {
+  updateFrameflowStatusText();
   const bridge = globalThis.PpssppFrameFlow;
   if (!bridge) return;
   ensureFrameflowSubscription(bridge);
-  void bridge.setPreset(preset, { powerPreference: gpuSelectEl?.value || "high-performance" });
+  void bridge.setPreset("off", { powerPreference: gpuSelectEl?.value || "high-performance" });
 }
 
 function applyGamesrSetting(preset) {
@@ -3052,7 +3021,7 @@ function refreshPlayerSettingsUI() {
   const ffPreset = loadFrameflowPreset();
   const srPreset = loadGamesrPreset();
   if (resolution) resolution.value = String(settings.resolution);
-  if (frameflow) frameflow.value = ffPreset;
+  if (frameflow) { frameflow.value = "off"; frameflow.disabled = true; }
   if (srSelect) srSelect.value = srPreset;
   if (fps) fps.checked = settings.showFps;
   if (touch) touch.checked = settings.touch;
@@ -6978,13 +6947,10 @@ for (const id of ["player-render-resolution", "player-show-fps", "player-touch-c
   on(id, "change", savePlayerSettings);
 }
 on("player-frameflow", "change", () => {
-  const raw = byId("player-frameflow")?.value || "off";
-  const preset = VALID_FRAMEFLOW_PRESETS.has(raw) ? raw : "off";
-  if (preset === "off") preferences.removeItem(FRAMEFLOW_PREF_KEY);
-  else preferences.setItem(FRAMEFLOW_PREF_KEY, preset);
-  applyFrameflowSetting(preset);
+  preferences.removeItem(FRAMEFLOW_PREF_KEY);
+  applyFrameflowSetting();
   const status = byId("player-settings-status");
-  if (status) status.textContent = "AI 插帧设置已立即生效。";
+  if (status) status.textContent = "GameFI 插帧已暂停流通，当前固定关闭。";
 });
 on("player-sr", "change", () => {
   const raw = byId("player-sr")?.value || "off";

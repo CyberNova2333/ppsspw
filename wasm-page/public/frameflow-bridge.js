@@ -1269,6 +1269,7 @@
   }
 
   async function ensureModelCached(modelName, isCurrentTicket) {
+    if (modelName === 'lite' || modelName === 'std') throw new Error('GameFI 插帧已暂停流通');
     const eng = await initEngineIfNeeded();
     if (!isCurrentTicket()) return null;
     if (!modelCache.has(modelName)) {
@@ -1295,6 +1296,8 @@
   }
 
   async function setPreset(preset, options) {
+    // GameFI interpolation weights are withdrawn; ignore requests and force off.
+    preset = 'off';
     const normalized = PRESETS[preset] ? preset : 'off';
     if (options?.powerPreference && options.powerPreference !== 'default') {
       powerPreference = options.powerPreference;

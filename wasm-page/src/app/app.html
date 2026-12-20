@@ -185,10 +185,10 @@
           <h3>画面</h3>
           <label class="setting-field" for="player-render-resolution"><span>渲染分辨率</span><select id="player-render-resolution"><option value="1">1× 原生 · 更轻量</option><option value="2">2× · 更清晰</option><option value="3">3× · 更精细</option></select></label>
           <p class="setting-hint">手机先用 1×；运行流畅后再提高。更高分辨率会增加图形负载。</p>
-          <label class="setting-field" for="player-frameflow"><span>AI 插帧 (GameFI)</span><select id="player-frameflow"><option value="off">关闭</option><option value="lite-2x">2× · Lite（推荐 · 30→60 FPS）</option><option value="std-2x">2× · Std（高画质 · 30→60 FPS）</option><option value="lite-3x">3× · Lite（20→60 FPS）</option></select></label>
-          <p class="setting-hint" id="player-frameflow-status">实时光流插帧，开关即时生效，自动选用 WebGPU 或 WebGL2。</p>
+          <label class="setting-field" for="player-frameflow"><span>AI 插帧 (GameFI)</span><select id="player-frameflow" disabled><option value="off">已暂停提供</option></select></label>
+          <p class="setting-hint" id="player-frameflow-status">GameFI 插帧已暂停流通，当前固定关闭。</p>
           <label class="setting-field" for="player-sr"><span>AI 超分 (GameSR 2×)</span><select id="player-sr"><option value="off">关闭</option><option value="sr-lite">2× · Lite（推荐 · 去锯齿锐化）</option><option value="sr-std">2× · Std（高画质 · 精细轮廓）</option></select></label>
-          <p class="setting-hint" id="player-sr-status">实时 2× AI 超分去马赛克，建议渲染分辨率设 1× 或 2×，可与插帧串联。</p>
+          <p class="setting-hint" id="player-sr-status">实时 2× AI 超分去马赛克，建议渲染分辨率设 1× 或 2×。</p>
           <label class="setting-check"><input id="player-show-fps" type="checkbox"><span>在游戏内显示帧率</span></label>
           <div id="gpuSelectWrap" class="setting-field"><label for="gpuSelect">图形设备偏好</label><select id="gpuSelect" class="btn" title="下次启动使用的图形设备偏好"><option value="high-performance">高性能</option><option value="low-power">节能</option><option value="default">自动选择</option></select></div>
           <p class="setting-hint">浏览器图形后端由进程启动参数控制；如需切换 OpenGL / Vulkan / WebGPU 或独显，<button id="openBackendDiagnosticsBtn" type="button" class="inline-link-btn">前往「系统诊断」打开指定后端新窗口</button>。</p>
