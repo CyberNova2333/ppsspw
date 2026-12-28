@@ -75,6 +75,7 @@ export async function prepareDeployment({ output = OUTPUT } = {}) {
   if (!root.isDirectory() || root.isSymbolicLink()) error('静态输出必须为普通目录');
   await verifyLicenses(output);
   await clearLegacyCatalog(output);
+  await writeFile(join(output, 'robots.txt'), 'User-agent: ClaudeBot\nDisallow: /\n\nUser-agent: Claude-SearchBot\nDisallow: /\n\nUser-agent: Claude-User\nDisallow: /\n\nUser-agent: Claude-Web\nDisallow: /\n\nUser-agent: anthropic-ai\nDisallow: /\n\nUser-agent: *\nAllow: /\n');
   await writeFile(join(output, 'edgeone.json'), json(edgeoneConfig()));
   await stampDeployment(output);
   await verifyStaticOutput(output);

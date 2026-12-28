@@ -99,6 +99,7 @@ export async function exportPages(destination) {
     await copyFile(join(ROOT, 'ASSETS_LICENSES.md'),join(out,'ASSETS_LICENSES.txt'));
     await writeFile(join(out,'CNAME'),domain+'\n');
     await writeFile(join(out,'.nojekyll'),'');
+    await writeFile(join(out,'robots.txt'),'User-agent: ClaudeBot\nDisallow: /\n\nUser-agent: Claude-SearchBot\nDisallow: /\n\nUser-agent: Claude-User\nDisallow: /\n\nUser-agent: Claude-Web\nDisallow: /\n\nUser-agent: anthropic-ai\nDisallow: /\n\nUser-agent: *\nAllow: /\n');
     await writeFile(join(out,'demo-info.json'),JSON.stringify({schema:1,mode:'native',sourceCommit:commit,sourceFingerprint:actual,revision:build.revision,deploymentRevision:build.deploymentRevision,correspondingSource:'https://github.com/CyberNova2333/ppsspw/tree/'+commit},null,2)+'\n');
     // Index and build-info are part of the versioned offline shell.
     execFileSync('python3', ['-c', 'import runpy,sys;from pathlib import Path;runpy.run_path(sys.argv[1])["package_offline_shell"](Path(sys.argv[2]))',join(ROOT,'scripts/package-player.py'),out], {stdio:'inherit'});
