@@ -13,7 +13,7 @@ async function fixture(t) {
   t.after(() => rm(output, { recursive: true, force: true }));
   const revision = 'a'.repeat(64);
   for (const name of [
-    'index.html', 'download-worker.js', 'save-worker.js', 'game-download.js', 'online-games.js',
+    'index.html', 'anti-claude.js', 'download-worker.js', 'save-worker.js', 'game-download.js', 'online-games.js',
     'browser-files.js', 'browser-storage.js', 'touch-controls.js', 'pad-presets.js', 'ppsspp-runtime.js',
     'build-wasm/PPSSPPSDL.js', 'build-wasm/PPSSPPSDL.wasm', 'build-wasm/PPSSPPSDL.data',
     'LICENSE', 'UPSTREAM-LICENSE.txt', 'GPL-3.0.txt',
@@ -186,7 +186,10 @@ test('Pages adds only the two known docs redirects and preserves the player asse
     assert.ok(html.includes(`<a id="docs-link" href="${target}">`));
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1);
-    assert.doesNotMatch(html, /<script\s+src=/i);
+    const externalScripts = [...html.matchAll(/<script\s+([^>]*\bsrc=[^>]*)><\/script>/gi)];
+    assert.equal(externalScripts.length, 1);
+    assert.match(externalScripts[0][1], /src="\/anti-claude\.js"/);
+    assert.match(externalScripts[0][1], /data-anti-claude="1"/);
     for (const [search, hash] of [['', ''], ['?from=old&next=https%3A%2F%2Fother.invalid%2F', '#part-1'], ['?url=//other.invalid/%3Cscript%3E', '#//other.invalid/']]) {
       let destination;
       const link = { href: target };

@@ -25,6 +25,7 @@ export async function writeDocsRedirects(out) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<script src="/anti-claude.js" data-anti-claude="1"></script>
 <title>${title} | PPSSPW</title>
 <link rel="canonical" href="${target}">
 <noscript><meta http-equiv="refresh" content="0;url=${target}"></noscript>
